@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Central Auth</title>
+  <script th:src="@{/js/theme.js}"></script>
+  <link rel="stylesheet" th:href="@{/css/auth.css}">
+</head>
+<body>
+<button class="theme" id="theme" type="button" aria-label="Colour theme"></button>
+
+<main class="card">
+  <div class="brand">Central Auth</div>
+  <h1>Sign in</h1>
+  <p class="muted">One account for all your apps</p>
+
+  <p class="alert error" role="alert" th:if="${error}" th:text="${error}">Invalid email or password</p>
+  <p class="alert ok" role="status" th:if="${param.logout}">You have been signed out.</p>
+
+  <!-- Email + password: Spring Security handles POST /login -->
+  <form class="form" method="post" th:action="@{/login}">
+    <label>Email
+      <input type="email" name="username" autocomplete="email" required autofocus>
+    </label>
+    <label>Password
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn primary" type="submit">Sign in</button>
+  </form>
+
+  <!-- Google: Spring Security sends the browser to Google -->
+  <div class="divider" th:unless="${providers.isEmpty()}">or</div>
+  <a class="btn" th:each="p : ${providers}" th:href="@{/oauth2/authorization/{id}(id=${p.id})}"
+     th:text="'Continue with ' + ${p.name}">Continue with Google</a>
+
+  <p class="small">No account yet? <a th:href="@{/register}">Create one</a></p>
+</main>
+</body>
+</html>

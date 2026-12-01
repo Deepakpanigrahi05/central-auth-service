@@ -1,0 +1,928 @@
+{
+  "info": {
+    "name": "Central Auth Service (SSO)",
+    "description": "APIs of the central login (single sign-on) server.\n\n## Get a token (once per 30 minutes)\n1. Click the collection → **Authorization** tab → **Get New Access Token**.\n2. Your browser opens the central login (http://localhost:8081/login). Sign in with email + password or Google.\n3. Back in Postman, click **Use Token**. Every request in this collection now sends `Authorization: Bearer <token>`.\n\nThis uses the registered client `postman` (Authorization Code + PKCE, callback https://oauth.pstmn.io/v1/callback).\nIf you are already signed in at the central login in that browser, step 2 needs no password (single sign-on).\n\n## Results\nNo token / expired / changed token → **401**. Token without the needed role → **403**.\nEvery request has tests (see *Test Results*). The **Checks** folder shows the error cases.\nAfter a backend restart, get a new token (the signing key changes at startup).",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "oauth2",
+    "oauth2": [
+      {
+        "key": "grant_type",
+        "value": "authorization_code_with_pkce",
+        "type": "string"
+      },
+      {
+        "key": "authUrl",
+        "value": "{{baseUrl}}/oauth2/authorize",
+        "type": "string"
+      },
+      {
+        "key": "accessTokenUrl",
+        "value": "{{baseUrl}}/oauth2/token",
+        "type": "string"
+      },
+      {
+        "key": "clientId",
+        "value": "postman",
+        "type": "string"
+      },
+      {
+        "key": "redirect_uri",
+        "value": "https://oauth.pstmn.io/v1/callback",
+        "type": "string"
+      },
+      {
+        "key": "useBrowser",
+        "value": true,
+        "type": "boolean"
+      },
+      {
+        "key": "scope",
+        "value": "openid profile email",
+        "type": "string"
+      },
+      {
+        "key": "challengeAlgorithm",
+        "value": "S256",
+        "type": "string"
+      },
+      {
+        "key": "client_authentication",
+        "value": "body",
+        "type": "string"
+      },
+      {
+        "key": "tokenName",
+        "value": "central-auth",
+        "type": "string"
+      },
+      {
+        "key": "addTokenTo",
+        "value": "header",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8081"
+    },
+    {
+      "key": "managementUrl",
+      "value": "{{baseUrl}}",
+      "description": "Where /actuator lives. Same as baseUrl by default; with MANAGEMENT_SERVER_PORT=8091 set it to http://localhost:8091"
+    },
+    {
+      "key": "userId",
+      "value": ""
+    },
+    {
+      "key": "inviteEmail",
+      "value": "new.person@example.com"
+    },
+    {
+      "key": "currentPassword",
+      "value": ""
+    },
+    {
+      "key": "newPassword",
+      "value": "MyNewPassword1"
+    },
+    {
+      "key": "monitoringPassword",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Public",
+      "description": "No token needed.",
+      "item": [
+        {
+          "name": "Health check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/public/health",
+            "description": "Checks that the service is running.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('status is UP', () => pm.expect(pm.response.json().status).to.eql('UP'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Central login page",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/login",
+            "description": "The page every app sends its users to (HTML). Open it in a browser to see it.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('shows the sign-in form', () => pm.expect(pm.response.text()).to.include('name=\"username\"'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OpenID discovery document",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/.well-known/openid-configuration",
+            "description": "Everything an app or library needs to use the central login: issuer, authorize / token / userinfo / logout endpoints, public keys.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('issuer and endpoints', () => {",
+                  "    const d = pm.response.json();",
+                  "    pm.expect(d.issuer).to.eql(pm.collectionVariables.get('baseUrl'));",
+                  "    pm.expect(d.authorization_endpoint).to.include('/oauth2/authorize');",
+                  "    pm.expect(d.token_endpoint).to.include('/oauth2/token');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Public keys (JWKS)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/oauth2/jwks",
+            "description": "The PUBLIC key that signs all tokens. Other services use it to check tokens. It changes at every restart.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('an RSA public key, no private part', () => {",
+                  "    const key = pm.response.json().keys[0];",
+                  "    pm.expect(key.kty).to.eql('RSA');",
+                  "    pm.expect(key).to.not.have.property('d');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-in options",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/public/providers",
+            "description": "Where apps find the central login.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OpenAPI document (Swagger)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/v3/api-docs",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "The API description that Swagger UI shows (http://127.0.0.1:8081/swagger-ui.html). Off with the prod profile unless SWAGGER_ENABLED=true."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('describes /api/users/me', () => pm.expect(pm.response.json().paths).to.have.property('/api/users/me'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Users (token required)",
+      "description": "Uses the collection token (see the collection description). `/me` works for every user; the others need ROLE_ADMIN.",
+      "item": [
+        {
+          "name": "Get my profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/me",
+            "description": "The signed-in user from MongoDB (the token's `sub` is the user id)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('the user, without the password hash', () => {",
+                  "    const user = pm.response.json();",
+                  "    pm.expect(user.id).to.be.a('string');",
+                  "    pm.expect(user.providers).to.be.an('array');",
+                  "    pm.expect(user).to.not.have.property('passwordHash');",
+                  "});",
+                  "if (pm.response.code === 200) pm.collectionVariables.set('userId', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set or change my password",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/users/me/password",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"{{currentPassword}}\",\n  \"newPassword\": \"{{newPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "description": "Sets or changes the password of the signed-in user (any user, not only admins). 204 done.\n\n- Signed up with Google, no password yet: `currentPassword` is ignored. Afterwards you can also sign in with email + password.\n- Already has a password: `currentPassword` must be correct, else 400.\n- `newPassword` needs at least 8 characters, else 400.\n\nSet the collection variables `currentPassword` and `newPassword` first."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [204, 400]', () => pm.expect([204, 400]).to.include(pm.response.code));",
+                  "if (pm.response.code === 400) console.log('Refused:', pm.response.json().message);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get all users",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users",
+            "description": "Every registered user. **Admin only**: 403 for normal users."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403]', () => pm.expect([200, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 403) console.log('403: your token has no ROLE_ADMIN (an admin can give it on the portal Users page, or the first admin comes from app.admin-emails).');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get user by id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}",
+            "description": "One user by MongoDB id. **Admin only**. 404 if not found."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403, 404]', () => pm.expect([200, 403, 404]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove user by id",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/{{userId}}",
+            "description": "Removes a user. **Admin only**. 204 removed, 400 for yourself, 403 not admin, 404 not found. The removed user gets no new tokens.\n\nSet `userId` to ANOTHER user's id first."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [204, 400, 403, 404]', () => pm.expect([204, 400, 403, 404]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Available roles",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/roles",
+            "description": "Roles an admin can give (from `app.roles`). **Admin only**."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('contains ROLE_USER and ROLE_ADMIN', () => pm.expect(pm.response.json()).to.include.members(['ROLE_USER', 'ROLE_ADMIN']));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Change roles of a user",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/users/{{userId}}/roles",
+            "description": "Sets the roles of a user. **Admin only**. ROLE_USER is always kept.\n\nRefused with 400: unknown role, removing your own admin role, removing the last admin, a user who has not signed in yet (invited). 404 unknown user.\nThe user gets the new roles in their next token (sign in again or wait for the token to expire).\n\nSet `userId` to ANOTHER user's id first. Send `[\"ROLE_USER\"]` to remove admin.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roles\": [\"ROLE_USER\", \"ROLE_ADMIN\"]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 400, 403, 404]', () => pm.expect([200, 400, 403, 404]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) pm.test('ROLE_USER is kept', () => pm.expect(pm.response.json().roles).to.include('ROLE_USER'));",
+                  "if (pm.response.code === 400) console.log('Refused:', pm.response.json().message);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invite user",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/users/invitations",
+            "description": "Invites an email address. **Admin only**. With `app.signup.mode=invite` (default) only invited emails can sign up (Google or password). The invited user starts as ROLE_USER and shows as *Invited* until the first sign-in.\n\n201 created, 400 invalid email, 409 already exists.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{inviteEmail}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [201, 409]', () => pm.expect([201, 409]).to.include(pm.response.code));",
+                  "if (pm.response.code === 201) {",
+                  "  pm.test('invited as normal user', () => pm.expect(pm.response.json().roles).to.eql(['ROLE_USER']));",
+                  "  pm.test('pending invite', () => pm.expect(pm.response.json().pendingInvite).to.be.true);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "OpenID user info",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/userinfo",
+            "description": "Standard OpenID Connect endpoint: the signed-in user's claims (sub, email, name…)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('has the user id as sub', () => pm.expect(pm.response.json().sub).to.be.a('string'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Checks (expected errors)",
+      "description": "Each request here SHOULD fail; the tests check that it fails the right way.",
+      "item": [
+        {
+          "name": "No token → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/me",
+            "description": "Calling a protected API without a token.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Changed token → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users/me",
+            "description": "A token that was not signed by the central login.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJtZSIsInJvbGVzIjpbIlJPTEVfQURNSU4iXX0.forged",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Normal user on admin API → 403",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/users",
+            "description": "With a ROLE_USER token this returns 403; with an admin token 200."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [403, 200]', () => pm.expect([403, 200]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Normal user changes roles → 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/users/{{userId}}/roles",
+            "description": "Run this with a token of a NORMAL user (not admin). Nobody can make themselves admin: the API checks ROLE_ADMIN from the token.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"roles\": [\"ROLE_USER\", \"ROLE_ADMIN\"]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 403 (or 400 if you are admin and this is yourself)', () => pm.expect([403, 400, 200]).to.include(pm.response.code));",
+                  "if (pm.response.code !== 403) console.log('You are an admin: use a normal user token to see the 403.');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown app → error",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/oauth2/authorize?response_type=code&client_id=not-registered&redirect_uri=https://evil.example/cb&scope=openid",
+            "description": "An app that is not registered cannot use the central login, so nobody can send users to an unknown address.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 400', () => pm.response.to.have.status(400));",
+                  "pm.test('no redirect to the unknown address', () => pm.expect(pm.response.headers.get('Location') || '').to.not.include('evil.example'));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Monitoring (Actuator)",
+      "description": "Health, info, metrics and logs of the central login.\n\n- **health / info**: open to everyone (health details only with an admin token)\n- **prometheus**: HTTP Basic user `monitoring`, password = `MONITORING_PASSWORD` (set the collection variable `monitoringPassword`)\n- **metrics / loggers**: an access token with ROLE_ADMIN (the collection token)\n\nEvery response has an `X-Trace-Id` header: search the log for it to see everything that happened in that request.\n\n**Port:** these requests use `{{managementUrl}}`. By default it is the same as `baseUrl` (8081). If the service runs with `MANAGEMENT_SERVER_PORT=8091`, set `managementUrl` to `http://localhost:8091` (or the private address of the server). On 8081, /actuator then only redirects to the login page.",
+      "item": [
+        {
+          "name": "Health (public)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/health",
+            "description": "UP or DOWN. Used by load balancers, Docker and Kubernetes. No details without an admin token.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('UP', () => pm.expect(pm.response.json().status).to.eql('UP'));",
+                  "pm.test('no details for anonymous', () => pm.expect(pm.response.json().components).to.be.undefined);",
+                  "pm.test('X-Trace-Id header (find this request in the log)', () => pm.expect(pm.response.headers.get('X-Trace-Id')).to.match(/^[0-9a-f]{16,32}$/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Health with details (admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/health",
+            "description": "With an admin token: MongoDB, disk space, liveness, readiness."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('details (MongoDB, disk…)', () => pm.expect(pm.response.json().components).to.be.an('object'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Liveness / readiness probes",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/health/readiness",
+            "description": "For Kubernetes / Docker: is the app ready for traffic?",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Info (public)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/info",
+            "description": "App name, version and build time, Java version.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('app name', () => pm.expect(pm.response.json().app.name).to.eql('central-auth-service'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Prometheus metrics (monitoring user)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/prometheus",
+            "description": "What Prometheus reads every 15 s. Look for `auth_login_total`, `auth_signup_total`, `auth_tokens_issued_total`, `auth_admin_actions_total`, `auth_password_changes_total`, `http_server_requests_seconds`.\n\nSet the collection variable `monitoringPassword` to MONITORING_PASSWORD.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "monitoring",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{monitoringPassword}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('has auth metrics (after a sign-in)', () => pm.expect(pm.response.text()).to.include('auth_'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "All metric names (admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/metrics",
+            "description": "The list of metric names. Admin token needed."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('auth.login is there', () => pm.expect(pm.response.json().names).to.include('auth.login'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-ins: failures (admin)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/metrics/auth.login?tag=result:failure",
+            "description": "How many sign-ins failed since the start. Add `&tag=reason:bad_credentials` or `&tag=method:google` to narrow it down."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200 (or 404 before the first failed sign-in)', () => pm.expect([200, 404]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Change a log level (admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{managementUrl}}/actuator/loggers/com.centralauth",
+            "description": "Turn DEBUG on or off without a restart. `null` goes back to the setting in application.yml.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"configuredLevel\": \"INFO\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 204', () => pm.response.to.have.status(204));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check: Prometheus without password → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/prometheus",
+            "description": "Metrics are not public.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check: metrics without token → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/metrics",
+            "description": "Normal users get 403, no token 401.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 401', () => pm.response.to.have.status(401));",
+                  "pm.test('X-Trace-Id header (find this request in the log)', () => pm.expect(pm.response.headers.get('X-Trace-Id')).to.match(/^[0-9a-f]{16,32}$/));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Check: no /actuator on the public port",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/actuator/health",
+            "auth": {
+              "type": "noauth"
+            },
+            "description": "Only meaningful with MANAGEMENT_SERVER_PORT set: the public port (baseUrl) must not serve /actuator. Skipped when managementUrl = baseUrl."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const separate = pm.variables.replaceIn('{{managementUrl}}') !== pm.variables.replaceIn('{{baseUrl}}');",
+                  "if (!separate) {",
+                  "  pm.test('skipped: /actuator is on the same port (managementUrl = baseUrl)', () => {});",
+                  "} else {",
+                  "  // Postman follows the redirect to the login page by default, so check that no health JSON came back",
+                  "  pm.test('no health JSON on the public port', () => pm.expect(pm.response.text()).to.not.include('\"status\":\"UP\"'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

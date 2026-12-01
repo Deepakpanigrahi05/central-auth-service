@@ -1,0 +1,1151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Central Auth Works</title>
+<script>try{const t=localStorage.getItem("theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: friendly engineering explainer, precise, examples first.
+   IDEA: an airport — the central login is passport control, apps and APIs are gates, tokens are boarding passes.
+   PICTURE: a large animated sequence diagram where tokens travel between the six actors, step by step.
+   COLOUR and TYPE: sky #4fb3e8 band, ink #10223a, orange #ff7a1a = access token, blue = refresh token, teal = provider token; Outfit + Inter.
+   LAYOUT: sky band with the flow player first; then concept sections, each with a small working demo. */
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e6eef7);--muted:light-dark(#4a5d75,#9fb3c8);
+--band:light-dark(#4fb3e8,#0f2f4f);--bandink:light-dark(#0c1d33,#e6eef7);
+--panel:light-dark(#ffffff,#10243b);--soft:light-dark(#f1f7fc,#0f2236);--line:light-dark(#d4e1ee,#24405e);
+--acc:#ff7a1a;--acc-ink:light-dark(#c2410c,#ff9a4d);--ref:light-dark(#1f63c6,#6aa8ff);--pro:light-dark(#0b8a7a,#3fd1bd);
+--ok:light-dark(#17804d,#4cc98a);--bad:light-dark(#c2261b,#ff6b5e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:Outfit,Inter,sans-serif;font-weight:600;line-height:1.08;text-wrap:balance;margin:0 0 .4em}
+h1{font-size:clamp(32px,5vw,52px)}h2{font-size:clamp(26px,3.2vw,36px)}h3{font-size:20px;margin-top:1.2em}
+p{margin:.5em 0 1em;max-width:70ch}
+code,pre,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:14px}
+code{background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:14px 16px;overflow-x:auto;margin:0;line-height:1.5}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}html{scroll-padding-top:72px}
+.hero{background:var(--band);color:var(--bandink)}
+.lede{font-size:18px;max-width:62ch}
+.lede b{font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin:14px 0 18px;font-size:14px}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.dot{width:12px;height:12px;border-radius:50%;display:inline-block;flex:none}
+.player{background:var(--panel);color:var(--ink);border-radius:16px;box-shadow:0 18px 40px -18px rgba(8,30,60,.45);padding:16px;display:grid;gap:16px}
+@media(min-width:1180px){.player{grid-template-columns:minmax(0,2.6fr) minmax(0,1fr)}}
+.stage{align-self:start}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;grid-column:1/-1}
+button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);min-height:44px;padding:8px 14px}
+button:hover{border-color:var(--muted)}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.tabs button[aria-pressed=true],.chips button[aria-pressed=true],.row button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.stage{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.stage svg{display:block;width:100%;min-width:740px;height:auto;color:var(--ink)}
+.lane-box{fill:var(--panel);stroke:var(--line)}
+.lb{font:500 13px Inter,sans-serif;fill:currentColor;paint-order:stroke;stroke:var(--soft);stroke-width:5px;stroke-linejoin:round}
+.st{transition:opacity .35s}.st.hide{opacity:0}.st.done{opacity:.55}
+.now .ln{stroke-dasharray:var(--len);stroke-dashoffset:var(--len);animation:draw .6s ease-out forwards}
+@keyframes draw{to{stroke-dashoffset:0}}
+.side{display:flex;flex-direction:column;gap:10px}
+.intro{margin:0;color:var(--muted);font-size:15px}
+.ctl{display:flex;gap:6px;flex-wrap:wrap}
+.ctl button{flex:1 1 auto}
+#steps{position:relative;list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px;max-height:430px;overflow:auto}
+#steps button{width:100%;text-align:left;display:grid;grid-template-columns:26px 1fr;gap:8px;border:1px solid transparent;background:none;padding:8px 10px;min-height:44px}
+#steps .n{width:22px;height:22px;border-radius:50%;background:var(--line);color:var(--ink);font:600 12px Inter;display:grid;place-items:center;margin-top:2px}
+#steps .t{font-weight:600;font-size:14.5px}
+#steps .d{display:none;font-size:14px;color:var(--muted);margin-top:4px}
+#steps li.cur button{border-color:var(--line);background:var(--soft)}
+#steps li.cur .n{background:var(--acc);color:#fff}
+#steps li.cur .d{display:block}
+#steps li.fut{opacity:.5}
+nav.toc{position:relative;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:0 max(5vw,16px)}
+nav.toc .scroll{display:flex;gap:4px;max-width:1240px;margin:0 auto}
+nav.toc a{color:var(--ink);text-decoration:none;padding:12px 10px;font-size:14.5px;white-space:nowrap;min-height:44px;display:flex;align-items:center}
+nav.toc a:hover{color:var(--acc-ink)}
+nav.toc .bar{display:flex;align-items:center;gap:8px;max-width:1240px;margin:0 auto}
+nav.toc .scroll{flex:1;margin:0}
+#theme{flex:none;min-height:38px;padding:4px 12px;font-size:14px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+#theme svg{width:16px;height:16px}
+@media(min-width:900px){nav.toc{position:sticky;top:0}}
+section.band{border-bottom:1px solid var(--line)}
+section.alt{background:var(--soft)}
+.two{display:grid;gap:24px}@media(min-width:900px){.two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.eg{border-left:3px solid var(--acc);padding:2px 0 2px 14px;margin:14px 0}
+.eg b{font-family:Outfit,sans-serif;font-weight:600}
+.tok{font-family:"JetBrains Mono",monospace;font-size:14px;word-break:break-all;line-height:1.7;padding:14px;border-radius:10px;background:var(--soft);border:1px solid var(--line)}
+.h-p{color:var(--acc-ink)}.p-p{color:var(--ref)}.s-p{color:var(--pro)}
+.verdict{border-radius:10px;padding:12px 14px;font-weight:500;margin-top:12px}
+.verdict.ok{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.verdict.bad{background:color-mix(in srgb,var(--bad) 14%,transparent);color:var(--bad)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.pill{display:inline-block;padding:3px 10px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap}
+.pill.ok{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.pill.bad{background:color-mix(in srgb,var(--bad) 16%,transparent);color:var(--bad)}
+.pill.mid{background:color-mix(in srgb,var(--acc) 18%,transparent);color:var(--acc-ink)}
+.chain{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.chain .c{border:2px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13.5px;min-width:96px}
+.chain .c b{display:block;font-family:"JetBrains Mono",monospace;font-size:13px}
+.chain .active{border-color:var(--ok)}.chain .used{border-style:dashed}.chain .revoked{border-color:var(--bad);opacity:.7}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;font-family:Outfit,sans-serif;font-size:15.5px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=text]{font:16px "JetBrains Mono",monospace;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);width:100%;min-height:44px}
+.copyrow{display:flex;justify-content:space-between;align-items:center;margin:16px 0 6px;gap:8px}
+.copyrow span{font-weight:600}
+.copyrow button{min-height:36px;padding:4px 12px;font-size:14px}
+.small{font-size:13.5px;color:var(--muted)}
+.svc{max-width:100%;height:auto;display:block;color:var(--ink)}
+.jk{cursor:pointer;border-radius:4px;padding:0 2px;outline-offset:2px}
+.jk:hover,.jk.on{background:color-mix(in srgb,var(--acc) 22%,transparent)}
+.jk:focus-visible{outline:3px solid var(--acc)}
+#jwkJson{white-space:pre-wrap;word-break:break-all;line-height:1.7}
+.pipe{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.pipe svg{display:block;width:100%;min-width:720px;height:auto;color:var(--ink)}
+.stg rect{fill:var(--soft);stroke:var(--line);stroke-width:1.5;transition:fill .3s,stroke .3s}
+.stg.on rect{stroke:var(--acc);stroke-width:2.5}
+.stg.ok rect{stroke:var(--ok)}.stg.bad rect{stroke:var(--bad);stroke-width:2.5}
+.stg text{font-family:Inter,sans-serif;fill:currentColor}
+#fetchArrow{transition:opacity .3s}
+#jLog{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:4px;font-size:14.5px}
+#jLog li{padding:6px 10px;border-radius:8px;background:var(--panel);border:1px solid var(--line)}
+#jLog li.bad{color:var(--bad)}#jLog li.ok{color:var(--ok)}
+.rsa{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin:12px 0}
+.rsa div{background:var(--soft);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.rsa b{display:block;font-family:"JetBrains Mono",monospace;font-size:20px}
+.rsa span{font-size:13px;color:var(--muted)}
+footer{padding:28px max(5vw,16px);color:var(--muted);font-size:14px}
+@media (prefers-reduced-motion:reduce){.now .ln{animation:none;stroke-dashoffset:0}.st{transition:none}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+  <h1>One login for all your apps, step by step</h1>
+  <p class="lede">Every app sends its users to the <b>central login</b>. The user signs in once, the central login remembers them with an <b>SSO session</b>, and sends them back to the app with a one-time <b>code</b>. The app swaps the code for an <b>access token</b> and calls its APIs with it. The next app gets the user back <b>without a password</b>. Pick a flow and press play.</p>
+  <div class="legend" aria-label="Colour legend">
+    <span><i class="dot" style="background:var(--acc)"></i>Our access token (JWT)</span>
+    <span><i class="dot" style="background:var(--ref)"></i>Code / SSO session</span>
+    <span><i class="dot" style="background:var(--pro)"></i>Google's token</span>
+    <span><i class="dot" style="background:var(--ink)"></i>Plain request / work</span>
+  </div>
+  <div class="player" id="player">
+    <div class="tabs" role="group" aria-label="Choose a flow" id="tabs"></div>
+    <div class="stage"><svg id="seq" role="img" aria-label="Sequence diagram of the selected flow"></svg></div>
+    <div class="side">
+      <p class="intro" id="intro"></p>
+      <div class="ctl">
+        <button id="prev" aria-label="Previous step">Back</button>
+        <button id="play">Play</button>
+        <button id="next" aria-label="Next step">Next</button>
+        <button id="restart">Restart</button>
+      </div>
+      <ol id="steps"></ol>
+    </div>
+  </div>
+</div>
+</header>
+
+<nav class="toc" aria-label="Sections"><div class="bar"><div class="scroll">
+  <a href="#cast">The cast</a><a href="#authn">Who vs what</a><a href="#jwt">JWT</a><a href="#keys">Signing keys</a>
+  <a href="#sso">Single sign-on</a><a href="#tokens">Tokens</a><a href="#oauth">Google</a>
+  <a href="#pkce">PKCE</a><a href="#cookies">Cookies</a><a href="#roles">Roles</a><a href="#signup">Who can sign up</a><a href="#linking">One account</a><a href="#hashing">Hashing</a>
+  <a href="#services">Apps &amp; APIs</a><a href="#jwks">Public key (JWKS)</a><a href="#watch">Monitoring</a><a href="#where">Where things live</a><a href="#endpoints">Endpoints</a>
+</div><button id="theme" type="button" aria-label="Colour theme"></button></div></nav>
+
+<section class="band" id="cast"><div class="wrap">
+  <h2>The cast: one passport control, many gates</h2>
+  <p>Think of an airport. The <b>central login</b> is passport control: you show your passport once and get a boarding pass. Every <b>gate</b> (an app or API) only looks at the boarding pass; nobody asks for your passport again while you're inside.</p>
+  <table class="stack">
+    <thead><tr><th>Actor</th><th>In the airport</th><th>What it really does</th></tr></thead>
+    <tbody>
+      <tr><td>Your apps (Account portal, Orders…)</td><td>The airlines</td><td>Registered with the central login. Send users there to sign in, get a code back, swap it for tokens.</td></tr>
+      <tr><td>Central login (central-auth-service, 8081)</td><td>Passport control</td><td>Login and sign-up pages, the SSO session, issues codes and tokens (Spring Authorization Server), links accounts.</td></tr>
+      <tr><td>MongoDB</td><td>The records office</td><td>One user per person: email, roles, sign-in methods, password hash (BCrypt).</td></tr>
+      <tr><td>Google</td><td>A trusted passport office</td><td>"Continue with Google": proves identity with a signed ID token.</td></tr>
+      <tr><td>Admins (Users page of the portal)</td><td>Airport management</td><td>Invite people and decide who is admin. Roles live only in MongoDB.</td></tr>
+      <tr><td>Your APIs (other services)</td><td>The gates</td><td>Check the access token (signature, expiry, issuer, roles) with the central login's public key.</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section class="band alt" id="authn"><div class="wrap two">
+  <div>
+    <h2>Authentication vs authorization</h2>
+    <p><b>Authentication</b> answers <i>who are you?</i> Logging in with a password or Google.</p>
+    <p><b>Authorization</b> answers <i>what may you do?</i> Your roles: <code>ROLE_USER</code> may see their profile, <code>ROLE_ADMIN</code> may also list and remove users.</p>
+    <div class="eg"><b>Example.</b> At a hotel, showing your ID at reception is authentication. The key card that opens room 412 and the gym, but not the staff room, is authorization.</div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">401 or 403?</h3>
+    <table class="stack">
+      <thead><tr><th>Situation</th><th>Answer</th></tr></thead>
+      <tbody>
+        <tr><td>No token, expired token, changed token</td><td><span class="pill bad">401 Unauthorized</span> "I don't know who you are"</td></tr>
+        <tr><td>Valid token, but <code>ROLE_USER</code> calls <code>GET /api/users</code></td><td><span class="pill mid">403 Forbidden</span> "I know you, but you may not"</td></tr>
+        <tr><td>Valid token with <code>ROLE_ADMIN</code></td><td><span class="pill ok">200 OK</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+</div></section>
+
+<section class="band" id="jwt"><div class="wrap two">
+  <div>
+    <h2>The access token is a JWT</h2>
+    <p>A <b>JSON Web Token</b> is three Base64 pieces joined by dots: <span class="h-p">header</span>.<span class="p-p">payload</span>.<span class="s-p">signature</span>. Anyone can <i>read</i> the first two (they are encoded, not encrypted). Only the central login can make the <span class="s-p">signature</span>, and the signature only fits this exact content.</p>
+    <div class="eg"><b>Example.</b> A boarding pass anyone can read ("seat 14C, gate B12"), with a hologram only the airline can print. Change "14C" to "1A" with a pen and the hologram no longer matches.</div>
+    <p>Try it: tamper with the token or let time pass, and watch what a gate decides.</p>
+    <div class="row">
+      <button data-j="ok">Original token</button>
+      <button data-j="admin">Make me ADMIN (tamper)</button>
+      <button data-j="old">Wait 31 minutes</button>
+    </div>
+  </div>
+  <div>
+    <div class="tok" id="jwtTok" aria-label="Encoded token"></div>
+    <div style="display:grid;gap:12px;margin-top:12px">
+      <pre id="jwtHead" aria-label="Decoded header"></pre>
+      <pre id="jwtBody" aria-label="Decoded payload"></pre>
+    </div>
+    <div class="verdict" id="jwtVerdict" role="status"></div>
+    <p class="small">Sample token for illustration; the signature here is a stand-in for the real RSA signature.</p>
+  </div>
+</div></section>
+
+<section class="band alt" id="keys"><div class="wrap two">
+  <div>
+    <h2>Signing keys: private stamp, public photo</h2>
+    <p>The central login uses <b>RS256</b>: a key <i>pair</i>. The <b>private key</b> signs every token and never leaves the central login. The <b>public key</b> can only <i>check</i> signatures, so it is published for everyone at <code>/oauth2/jwks</code>.</p>
+    <div class="eg"><b>Example.</b> The desk keeps the official stamp locked in a drawer (private key) and hangs a photo of the stamp at every gate (public key). Gates can compare, but can't stamp.</div>
+    <p>Why not one shared secret (HS256)? Then every service holding the secret could also <i>create</i> tokens, including admin tokens. One leaked service would compromise all of them.</p>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">What happens on a restart</h3>
+    <p>The key pair, the SSO sessions and issued refresh tokens are kept in memory today. After a restart, old tokens fail the signature check and users sign in once more; APIs see a new key id (<code>kid</code>) and download the public key again automatically. Next step: keep the key in a keystore and the sessions in a database.</p>
+  </div>
+</div></section>
+
+<section class="band" id="tokens"><div class="wrap two">
+  <div>
+    <h2>Three things, three jobs</h2>
+    <table class="stack">
+      <thead><tr><th></th><th>Lives</th><th>Kept in</th><th>Used for</th></tr></thead>
+      <tbody>
+        <tr><td><b>SSO session</b></td><td>8 h without activity</td><td>HttpOnly cookie on the central login only</td><td>Lets every app in without a password</td></tr>
+        <tr><td><b>Access token</b> (JWT)</td><td>30 min (portal)</td><td>The app (portal: sessionStorage)</td><td>Every API call: <code>Authorization: Bearer …</code></td></tr>
+        <tr><td><b>ID token</b> (JWT)</td><td>Same</td><td>The app</td><td>Who signed in; needed to sign out</td></tr>
+        <tr><td>Refresh token</td><td>7 days</td><td>Server-side apps only (they keep a secret)</td><td>New access tokens without the browser</td></tr>
+      </tbody>
+    </table>
+    <div class="eg"><b>Example.</b> A festival. At the entrance you show ID once and get a wristband for the weekend (SSO session). Each stage gives you a 30-minute pass (access token) just by showing the wristband. When a pass runs out, you hold up the wristband again: no ID needed.</div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Why browser apps get no refresh token</h3>
+    <p>A browser app can't keep a secret, so a long-lived refresh token in it would be valuable to steal. Spring Authorization Server therefore gives refresh tokens only to apps that authenticate with a secret.</p>
+    <p>Browser apps don't need one: when the access token expires, the app sends the browser to the central login again. The SSO session is still there, so the browser comes straight back with a new code. The user sees a quick redirect, no password.</p>
+    <p class="small">The Account portal keeps its tokens in sessionStorage (this tab only) until they expire, so a page reload doesn't need a redirect.</p>
+  </div>
+</div></section>
+
+<section class="band alt" id="sso"><div class="wrap two">
+  <div>
+    <h2>Single sign-on: the second app needs no password</h2>
+    <p>Signing in creates an <b>SSO session</b> on the central login (a cookie only the central login can read). Each app still gets its <i>own</i> tokens, but when an app sends the browser to the central login and the session is there, it is sent straight back with a code.</p>
+    <p>Signing out at the central login ends the session for every app. An app that still holds an access token can use it until it expires (at most 30 minutes); its next trip to the central login asks for the password.</p>
+    <div class="eg"><b>Example.</b> A hotel key card. Reception checks your ID once (sign-in). The same card opens the gym, the pool and your room (apps). Checking out at reception (sign out) stops the card everywhere.</div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Try it</h3>
+    <div class="row">
+      <button id="ssoPortal">Open Account portal</button>
+      <button id="ssoOrders">Open Orders app</button>
+      <button id="ssoWait">Wait 40 minutes</button>
+      <button id="ssoIdle">Away 9 hours</button>
+      <button id="ssoOut">Sign out</button>
+      <button id="ssoReset">Reset</button>
+    </div>
+    <div class="chain" id="ssoState" aria-label="Who holds what"></div>
+    <ol id="ssoLog" aria-label="What happened" style="padding-left:20px;margin:0"></ol>
+  </div>
+</div></section>
+
+<section class="band" id="oauth"><div class="wrap two">
+  <div>
+    <h2>Google: a button on the central login</h2>
+    <p>For Google, the <b>central login is itself an app</b> of Google's. "Continue with Google" sends the browser to Google; Google sends it back to <code>http://localhost:8081/login/oauth2/code/google</code> with a code; the central login swaps it (server to server, with its client secret) for Google's tokens.</p>
+    <table class="stack">
+      <thead><tr><th>Check (done by Spring Security)</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td>ID token signature with Google's public keys</td><td>It really comes from them</td></tr>
+        <tr><td><code>aud</code> = our client ID, <code>exp</code>, <code>nonce</code></td><td>Made for us, fresh, for this sign-in</td></tr>
+        <tr><td><code>email_verified</code></td><td>Decides whether the sign-in may be linked to an existing account</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div>
+    <h3 style="margin-top:0">Then it becomes our user</h3>
+    <p><code>FederatedUserService</code> finds, links or creates the MongoDB user (see "One account"), and makes <b>our</b> user id the name of the sign-in. From then on it doesn't matter how the person signed in: apps receive tokens from the central login with <code>sub</code> = our user id.</p>
+    <p>Google only says <i>who</i> the person is. It never decides roles: those come from MongoDB (see "Roles").</p>
+    <div class="eg"><b>Example.</b> You show a foreign passport (Google) at passport control; the officer checks that country's hologram, then gives you <i>this</i> airport's boarding pass. Gates only ever see the airport's pass.</div>
+  </div>
+</div></section>
+
+<section class="band alt" id="pkce"><div class="wrap two">
+  <div>
+    <h2>PKCE: the secret only the app knows</h2>
+    <p>The central login sends the app a short-lived <b>code</b> in the browser address bar. What if someone grabs it? With <b>PKCE</b> the app first creates a random <b>verifier</b> and sends only its SHA-256 <b>challenge</b> to <code>/oauth2/authorize</code>. To swap the code at <code>/oauth2/token</code>, the verifier itself must be shown. Browser apps have no secret, so PKCE is what protects them; the central login requires it for every registered app (and uses it itself towards Google).</p>
+    <div class="eg"><b>Example.</b> Leaving a parcel at a shop: you give the shop a photo of half a torn banknote (challenge) and keep the other half (verifier). Whoever collects the parcel must bring the matching half.</div>
+    <div class="row"><button id="pNew">Start a new login</button><button id="pSteal">Attacker uses a stolen code</button></div>
+  </div>
+  <div class="card">
+    <p class="small" style="margin-top:0">Kept by the app (sessionStorage), sent only to /oauth2/token:</p>
+    <div class="tok"><span class="h-p">code_verifier</span> = <span id="pVer"></span></div>
+    <p class="small">Sent to /oauth2/authorize:</p>
+    <div class="tok"><span class="p-p">code_challenge</span> = SHA-256(verifier) = <span id="pCh"></span></div>
+    <div class="verdict ok" id="pMsg" role="status">The app sends the code + verifier to /oauth2/token. The central login hashes the verifier, it matches the challenge → tokens issued.</div>
+  </div>
+</div></section>
+
+<section class="band" id="cookies"><div class="wrap">
+  <h2>The SSO session cookie and the login form</h2>
+  <table class="stack">
+    <thead><tr><th>Protection</th><th>What it does</th><th>Without it…</th></tr></thead>
+    <tbody>
+      <tr><td><code>HttpOnly</code> session cookie</td><td>JavaScript can't read the SSO session cookie.</td><td>A script injected into a page could steal the session that opens every app.</td></tr>
+      <tr><td>Cookie only on the central login</td><td>Apps never see it; they only get codes and tokens.</td><td>Every app would hold the master key to all the others.</td></tr>
+      <tr><td><code>SameSite=Lax</code></td><td>Other sites can't make the browser send it with their form posts.</td><td>evil.example could submit forms to the central login with your session.</td></tr>
+      <tr><td>CSRF token in the login and sign-up forms</td><td>A hidden random value Spring checks on every POST.</td><td>Another site could sign you in to an attacker's account without you noticing.</td></tr>
+      <tr><td>New session id after sign-in</td><td>The session id changes the moment you sign in.</td><td>Someone who planted a session id before (session fixation) would share your sign-in.</td></tr>
+      <tr><td>Registered callback addresses only</td><td>Codes are sent only to the exact <code>redirect-uris</code> of a registered app.</td><td>A link could send your code to an attacker's site.</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section class="band alt" id="roles"><div class="wrap two">
+  <div>
+    <h2>Roles: kept in MongoDB, given by admins</h2>
+    <p>Every user document has a <code>roles</code> list. Nothing outside decides it: not Google, not the app. <code>TokenClaims</code> reads it <b>every time a token is issued</b>, so a change shows up in the user's next token (next sign-in, or within 30 minutes).</p>
+    <table class="stack">
+      <thead><tr><th>Who</th><th>How they get the role</th></tr></thead>
+      <tbody>
+        <tr><td>Everyone</td><td><code>ROLE_USER</code>, always</td></tr>
+        <tr><td>The first admin</td><td><code>ADMIN_EMAILS</code>: that person signs in with <b>Google</b> (verified email) while <b>no admin exists</b> yet. One time only.</td></tr>
+        <tr><td>Other admins</td><td>An admin clicks <b>Make admin</b> on the Users page → <code>PUT /api/users/{id}/roles</code></td></tr>
+      </tbody>
+    </table>
+<pre>// UserService.save(): the one-time first admin
+boolean bootstrapAdmin =
+      login.emailVerified()                  // Google proved it
+   &amp;&amp; adminEmails.contains(email)            // ADMIN_EMAILS
+   &amp;&amp; countWithRole(ROLE_ADMIN) == 0;        // no admin yet</pre>
+    <p>Why both conditions? Someone could register <i>your</i> admin email with a password (not verified), and once you are admin, the setting can't create a second admin behind your back.</p>
+    <div class="eg"><b>Example.</b> The airport manager's first badge is handed out once, at the opening, to the person whose passport matches the name on the letter. After that, only managers can print new manager badges.</div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Try it: you are Deepak, the admin</h3>
+    <p class="small" style="margin-top:0">Click a button. The backend checks every rule, the portal only shows the buttons.</p>
+    <div class="chips" id="rUsers" role="group" aria-label="Choose an action"></div>
+    <div class="chain" id="rTable" aria-label="Users and their roles"></div>
+    <p class="verdict ok" id="rOut" role="status">Pick an action.</p>
+<pre id="rCode">PUT /api/users/{id}/roles
+{ "roles": ["ROLE_USER", "ROLE_ADMIN"] }</pre>
+    <p class="small">Rules: only admins (from the token, else 403) · <code>ROLE_USER</code> is always kept · only roles in <code>APP_ROLES</code> · not your own admin role · never the last admin · not before the invited person has signed in · every change is logged.</p>
+  </div>
+</div></section>
+
+<section class="band" id="signup"><div class="wrap two">
+  <div>
+    <h2>Who can sign up: invite only, by default</h2>
+    <p>On a cloud server, anyone in the world can click "Continue with Google". <code>SIGNUP_MODE</code> decides whether a <b>new</b> person may create an account. People who already have one can always sign in.</p>
+    <table class="stack">
+      <thead><tr><th>SIGNUP_MODE</th><th>Who can create an account</th></tr></thead>
+      <tbody>
+        <tr><td><code>invite</code> (default)</td><td>Emails an admin invited on the Users page</td></tr>
+        <tr><td><code>domains</code></td><td>Emails ending in <code>SIGNUP_ALLOWED_DOMAINS</code></td></tr>
+        <tr><td><code>open</code></td><td>Anyone</td></tr>
+      </tbody>
+    </table>
+    <p>In every mode a new account gets <b>only <code>ROLE_USER</code></b>. An invitation is a user document without sign-in methods (<code>invitedAt</code>, shown as <i>Invited</i>); the first sign-in with that email fills it in.</p>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Try it: who gets in?</h3>
+    <div class="row" id="suMode" role="group" aria-label="Sign-up mode"></div>
+    <p class="small">Invited: <code>jane@example.com</code> · allowed domain: <code>mycompany.com</code> · admin email: <code>admin@example.com</code></p>
+    <label for="suEmail" class="small">Email of a NEW person clicking "Continue with Google"</label>
+    <input type="text" id="suEmail" value="stranger@gmail.com" spellcheck="false" autocomplete="off">
+    <p class="verdict" id="suOut" role="status"></p>
+  </div>
+</div></section>
+
+<section class="band" id="linking"><div class="wrap two">
+  <div>
+    <h2>One person, one account</h2>
+    <p>A user can sign in several ways. Each way is a <b>sign-in method</b> (provider + the provider's id for that person), and all of them belong to <b>one user with one email</b>. Your other services therefore see one user id per person.</p>
+    <p>Linking by email alone would be dangerous: email sign-ups are not verified, so someone could register <i>your</i> address with <i>their</i> password first. The rule that stops this: <b>only a verified email can claim an account</b>.</p>
+    <div class="eg"><b>Example.</b> A gym membership. Your card, the app and your fingerprint all open the same locker. But if someone signed up in your name without showing ID, the gym hands the locker to you once you show your passport, and their card stops working.</div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">What happens when…</h3>
+    <div class="chips" id="links" role="group" aria-label="Choose a situation"></div>
+    <div class="chain" id="linkUsers" aria-label="Users in MongoDB"></div>
+    <p id="linkText" role="status"></p>
+  </div>
+</div></section>
+
+<section class="band alt" id="hashing"><div class="wrap two">
+  <div>
+    <h2>Hashing: storing things you can't steal</h2>
+    <p>A <b>hash</b> is a one-way fingerprint: easy to compute, impossible to reverse. The database keeps fingerprints, never the real secrets.</p>
+    <table class="stack">
+      <thead><tr><th>Secret</th><th>Stored as</th><th>Why that hash</th></tr></thead>
+      <tbody>
+        <tr><td>Password</td><td><b>BCrypt</b>, e.g. <code>$2a$10$N9qo8uLOickgx2ZMRZoMy…</code></td><td>Deliberately slow and salted, because people pick guessable passwords.</td></tr>
+        <tr><td>PKCE verifier</td><td><b>SHA-256</b> (the challenge)</td><td>The verifier is already 256 random bits, so a fast hash is enough.</td></tr>
+      </tbody>
+    </table>
+    <div class="eg"><b>Example.</b> A fingerprint card at a building's front desk: the desk can check your finger against it, but nobody can rebuild your finger from the card.</div>
+  </div>
+  <div class="card">
+    <label for="hIn"><b>Type anything to see its SHA-256 fingerprint</b></label>
+    <p class="small">Change one letter and the whole fingerprint changes.</p>
+    <input type="text" id="hIn" value="refresh-token-example">
+    <div class="tok" id="hOut" style="margin-top:10px" role="status"></div>
+  </div>
+</div></section>
+
+<section class="band" id="services"><div class="wrap">
+  <h2>Apps and APIs: adding them to the central login</h2>
+  <p>There are two kinds of things that use the central login. <b>Apps</b> (what users open) send users to the login page and get tokens. <b>APIs</b> (other services) only receive tokens and check them. Neither calls the central login per request: APIs download the public key once.</p>
+  <svg class="svc" viewBox="0 0 860 210" role="img" aria-label="Apps send users to the central login and get tokens; APIs check those tokens with the public key downloaded once">
+    <defs><marker id="sv" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <g fill="none" stroke="currentColor" stroke-width="1.5">
+      <rect x="20" y="80" width="150" height="56" rx="10"/><rect x="360" y="14" width="170" height="56" rx="10"/>
+      <rect x="360" y="146" width="170" height="56" rx="10"/><rect x="680" y="80" width="160" height="56" rx="10"/>
+      <path d="M170 98 L358 48" marker-end="url(#sv)" style="stroke:var(--ref)"/>
+      <path d="M170 120 L358 170" marker-end="url(#sv)" style="stroke:var(--acc)"/>
+      <path d="M445 72 L445 144" marker-end="url(#sv)" stroke-dasharray="5 4"/>
+      <path d="M532 168 L678 118" marker-end="url(#sv)" stroke-dasharray="5 4"/>
+    </g>
+    <g font-family="Inter,sans-serif" font-size="14" fill="currentColor" text-anchor="middle">
+      <text x="95" y="113" font-weight="600">Your app</text>
+      <text x="445" y="47" font-weight="600">Central login</text>
+      <text x="445" y="179" font-weight="600">Your API</text>
+      <text x="760" y="104" font-weight="600">Its database</text><text x="760" y="124" font-size="12">its own data</text>
+      <text x="250" y="58" font-size="12.5">sign in, code → tokens</text>
+      <text x="252" y="170" font-size="12.5">Bearer access token</text>
+      <text x="455" y="112" font-size="12.5" text-anchor="start">public key, once</text>
+      <text x="610" y="164" font-size="12.5">reads orders</text>
+    </g>
+  </svg>
+
+  <div class="two" style="margin-top:20px">
+    <div>
+      <h3 style="margin-top:0">1. Register the app (central login)</h3>
+      <p>In <code>central-auth-service/src/main/resources/application.yml</code>. Callback addresses must use <code>127.0.0.1</code>, not <code>localhost</code> (an OAuth 2.1 rule).</p>
+      <div class="copyrow"><span>application.yml</span><button data-copy="c1">Copy</button></div>
+<pre id="c1">spring.security.oauth2.authorizationserver.client:
+  orders-web:                                  # a browser app
+    registration:
+      client-id: orders-web
+      client-authentication-methods: none      # no secret: PKCE
+      authorization-grant-types: authorization_code
+      redirect-uris: http://127.0.0.1:5174/callback
+      post-logout-redirect-uris: http://127.0.0.1:5174/
+      scopes: openid,profile,email
+    require-proof-key: true</pre>
+      <p class="small">A server-side app uses <code>client-secret</code> + <code>client_secret_basic</code> and adds <code>refresh_token</code> (see the <code>orders-app</code> template in the file). Add browser apps' origins to <code>CORS_ALLOWED_ORIGINS</code>.</p>
+      <h3>2a. A React app</h3>
+      <p>Copy <code>oidc.js</code>, <code>api.js</code>, <code>AuthContext.jsx</code> and <code>CallbackPage.jsx</code> from the Account portal and set:</p>
+      <div class="copyrow"><span>.env</span><button data-copy="c5">Copy</button></div>
+<pre id="c5">VITE_AUTH_SERVER=http://localhost:8081
+VITE_CLIENT_ID=orders-web</pre>
+      <h3>2b. A Spring Boot app with pages</h3>
+      <div class="copyrow"><span>application.yml</span><button data-copy="c6">Copy</button></div>
+<pre id="c6">spring.security.oauth2.client:
+  registration.central:
+    client-id: orders-app
+    client-secret: change-me
+    scope: openid,profile,email
+  provider.central:
+    issuer-uri: http://localhost:8081</pre>
+      <p class="small">plus <code>http.oauth2Login(Customizer.withDefaults())</code>: Spring does the redirect, code swap and refresh.</p>
+    </div>
+    <div>
+      <h3 style="margin-top:0">3. An API (resource server)</h3>
+      <div class="copyrow"><span>application.yml</span><button data-copy="c2">Copy</button></div>
+<pre id="c2">spring.security.oauth2.resourceserver.jwt:
+  issuer-uri: http://localhost:8081      # finds /oauth2/jwks via discovery</pre>
+      <div class="copyrow"><span>SecurityConfig.java</span><button data-copy="c3">Copy</button></div>
+<pre id="c3">@Bean
+SecurityFilterChain api(HttpSecurity http) throws Exception {
+  http.authorizeHttpRequests(a -&gt; a
+        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+        .anyRequest().authenticated())
+      .oauth2ResourceServer(o -&gt; o.jwt(j -&gt;
+        j.jwtAuthenticationConverter(rolesFromToken())))
+      .sessionManagement(s -&gt;
+        s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+      .csrf(c -&gt; c.disable());
+  return http.build();
+}
+
+// "roles": ["ROLE_USER","ROLE_ADMIN"]  →  Spring authorities
+private JwtAuthenticationConverter rolesFromToken() {
+  JwtGrantedAuthoritiesConverter roles = new JwtGrantedAuthoritiesConverter();
+  roles.setAuthoritiesClaimName("roles");
+  roles.setAuthorityPrefix("");
+  JwtAuthenticationConverter c = new JwtAuthenticationConverter();
+  c.setJwtGrantedAuthoritiesConverter(roles);
+  return c;
+}</pre>
+      <div class="copyrow"><span>OrderController.java</span><button data-copy="c4">Copy</button></div>
+<pre id="c4">@GetMapping("/api/orders")
+public List&lt;Order&gt; myOrders(@AuthenticationPrincipal Jwt jwt) {
+    String userId = jwt.getSubject();              // MongoDB user id
+    return orderRepository.findByUserId(userId);
+}</pre>
+      <p class="small">Calling another API for the user: forward the same token, <code>.header("Authorization", "Bearer " + jwt.getTokenValue())</code>.</p>
+    </div>
+  </div>
+  <div class="eg"><b>What each API checks, without any network call:</b> the signature matches the public key; <code>exp</code> is in the future; <code>iss</code> is <code>http://localhost:8081</code>; and, per endpoint, the roles. Our own <code>/api/**</code> also requires <code>typ: access</code>.</div>
+</div></section>
+
+<section class="band alt" id="jwks"><div class="wrap">
+  <h2>The public key, field by field</h2>
+  <p>This is what <code>http://localhost:8081/oauth2/jwks</code> returns: a <b>JWK Set</b> (JSON Web Key Set), the standard format for publishing public keys. Click any field to see what it means.</p>
+  <div class="two">
+    <div class="tok" id="jwkJson" aria-label="The JWKS response"></div>
+    <div class="card" id="jwkInfo" role="status" aria-live="polite" style="align-self:start"></div>
+  </div>
+
+  <h3>How an API uses it, animated</h3>
+  <p>Every request to an API (an order service, say) goes through these checks. Pick a situation and watch which way the token goes.</p>
+  <div class="chips" id="jScen" role="group" aria-label="Choose a situation"></div>
+  <div class="pipe"><svg id="jPipe" viewBox="0 0 960 250" role="img" aria-label="Token checks inside another service: read kid, key cache, fetch JWKS if missing, verify signature, check claims, result">
+    <defs><marker id="ja" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <g id="fetchArrow" opacity=".15">
+      <rect x="300" y="10" width="200" height="44" rx="10" fill="none" stroke="currentColor" stroke-dasharray="5 4"/>
+      <text x="400" y="30" text-anchor="middle" font-family="Outfit,sans-serif" font-weight="600" font-size="14" fill="currentColor">Central login</text>
+      <text x="400" y="46" text-anchor="middle" font-size="11.5" fill="currentColor" font-family="Inter,sans-serif">/oauth2/jwks</text>
+      <path d="M400 56 L400 112" stroke="currentColor" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#ja)" fill="none"/>
+      <text x="408" y="88" font-size="12" fill="currentColor" font-family="Inter,sans-serif">download keys</text>
+    </g>
+    <g stroke="currentColor" stroke-opacity=".35" stroke-width="2" fill="none">
+      <path d="M150 162 H176" marker-end="url(#ja)"/><path d="M310 162 H336" marker-end="url(#ja)"/>
+      <path d="M470 162 H496" marker-end="url(#ja)"/><path d="M630 162 H656" marker-end="url(#ja)"/><path d="M790 162 H816" marker-end="url(#ja)"/>
+    </g>
+    <g id="stages"></g>
+    <g id="jTok" opacity="0"><rect x="-34" y="-13" width="68" height="26" rx="13" style="fill:var(--acc)"/><text x="0" y="5" text-anchor="middle" font-size="12" font-weight="600" fill="#fff" font-family="Inter,sans-serif">token</text></g>
+  </svg></div>
+  <ol id="jLog" aria-label="What happened"></ol>
+
+  <div class="two" style="margin-top:28px">
+    <div>
+      <h3 style="margin-top:0">What "verify the signature" really does</h3>
+      <p>RSA works with two huge numbers: the modulus <code>n</code> and the public exponent <code>e</code>. The central login also knows a secret exponent <code>d</code> (the private key, never published).</p>
+      <p><b>Signing:</b> <code>signature = fingerprint<sup>d</sup> mod n</code>. <b>Checking:</b> <code>signature<sup>e</sup> mod n</code> must give the fingerprint back. Only someone who knows <code>d</code> could have produced a number that does this.</p>
+      <p>Your real key uses a 617-digit <code>n</code>, which nobody can split into its two prime factors (and without them, nobody can compute <code>d</code>). The demo uses the classic textbook key with tiny numbers so you can follow every step.</p>
+    </div>
+    <div class="card">
+      <h3 style="margin-top:0">Try it with a tiny key</h3>
+      <div class="rsa">
+        <div><b>3233</b><span>n = 61 × 53 (public)</span></div>
+        <div><b>17</b><span>e (public, yours is 65537)</span></div>
+        <div><b>2753</b><span>d (private, only the central login)</span></div>
+      </div>
+      <label for="rsaM"><b>Fingerprint of the token</b> (a number from 1 to 3232)</label>
+      <input type="text" id="rsaM" value="65" inputmode="numeric">
+      <div class="row" style="margin-top:10px"><button id="rsaSign">Sign with d</button><button id="rsaTamper">Change the token</button><button id="rsaVerify">Verify with e</button></div>
+      <div class="verdict ok" id="rsaOut" role="status">Press "Sign with d".</div>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="watch"><div class="wrap two">
+  <div>
+    <h2>Watching it run: metrics, traceId and the audit log</h2>
+    <p>Three questions you'll have once it is deployed: <i>is it up?</i>, <i>how is it used?</i> and <i>what exactly happened to this user's request?</i> Spring Boot Actuator answers them.</p>
+    <table class="stack">
+      <thead><tr><th>Endpoint</th><th>Shows</th><th>Who</th></tr></thead>
+      <tbody>
+        <tr><td><code>/actuator/health</code></td><td>UP / DOWN (+ MongoDB, disk for admins)</td><td>Everyone</td></tr>
+        <tr><td><code>/actuator/info</code></td><td>Name, version, build time</td><td>Everyone</td></tr>
+        <tr><td><code>/actuator/prometheus</code></td><td>All metrics, read by Prometheus every 15 s</td><td>User <code>monitoring</code> (HTTP Basic)</td></tr>
+        <tr><td><code>/actuator/metrics</code>, <code>/loggers</code></td><td>One metric; change a log level live</td><td>Admin token</td></tr>
+      </tbody>
+    </table>
+    <p><b>traceId.</b> Every request gets a random id. Spring puts it in <b>every log line</b> of that request and the central login returns it in the <code>X-Trace-Id</code> header. One id = one request's whole story, even across services (it travels in the <code>traceparent</code> header).</p>
+    <p><b>AuthEvents</b> is the one place that <b>counts</b> a security event (metric) and <b>writes</b> it to the <code>AUDIT</code> log. Passwords, tokens and secrets never go in.</p>
+<pre>// SecurityConfig: a failed email + password sign-in
+.failureHandler((req, res, error) -&gt; {
+    events.loginFailed("local", reason(error),
+        req.getParameter("username"), req.getRemoteAddr());
+    backToLogin.onAuthenticationFailure(req, res, error);
+})</pre>
+    <div class="eg"><b>Example.</b> A parcel's tracking number. The courier stamps it on every scan (pick-up, depot, van), so when a customer calls, you type one number and see the whole journey. The counters are the depot's daily totals.</div>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">Try it: send a request, follow its traceId</h3>
+    <div class="chips" id="wActs" role="group" aria-label="Choose a request"></div>
+    <p class="small" style="margin:6px 0 2px">Response</p>
+    <div class="tok" id="wResp" aria-live="polite">Pick a request.</div>
+    <p class="small" style="margin:10px 0 2px">Log (lines with this request's traceId are marked)</p>
+    <div class="tok" id="wLog" style="max-height:220px;overflow:auto"></div>
+    <p class="small" style="margin:10px 0 2px">/actuator/prometheus (counters)</p>
+    <div class="tok" id="wMetrics"></div>
+  </div>
+</div></section>
+
+<section class="band alt" id="where"><div class="wrap">
+  <h2>Where every secret lives</h2>
+  <table class="stack">
+    <thead><tr><th>Thing</th><th>Where</th><th>Who can read it</th></tr></thead>
+    <tbody>
+      <tr><td>SSO session</td><td>HttpOnly cookie on <code>localhost:8081</code> + the central login's memory</td><td>Only the central login</td></tr>
+      <tr><td>Access and ID tokens</td><td>Each app (the portal: sessionStorage, this tab)</td><td>That app, until they expire</td></tr>
+      <tr><td>Refresh tokens</td><td>Server-side apps + the central login's memory</td><td>That app's server</td></tr>
+      <tr><td>Password hash (BCrypt)</td><td>MongoDB <code>users.passwordHash</code></td><td>The central login; never in API responses</td></tr>
+      <tr><td>Private signing key</td><td>The central login's memory</td><td>Nobody else</td></tr>
+      <tr><td>Public key</td><td><code>/oauth2/jwks</code></td><td>Everyone (that's the point)</td></tr>
+      <tr><td>Google client secret</td><td>Central login environment variables</td><td>Only the central login</td></tr>
+      <tr><td>Monitoring password</td><td><code>MONITORING_PASSWORD</code> (central login + Prometheus)</td><td>Prometheus, to read <code>/actuator/prometheus</code></td></tr>
+      <tr><td>Registered apps</td><td><code>application.yml</code></td><td>The central login</td></tr>
+      <tr><td>PKCE verifier</td><td>The app's sessionStorage, during one sign-in</td><td>The app</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<section class="band" id="endpoints"><div class="wrap">
+  <h2>Endpoint cheat sheet</h2>
+  <table class="stack">
+    <thead><tr><th>Endpoint</th><th>Who calls it</th><th>Does</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /.well-known/openid-configuration</code></td><td>Libraries, APIs</td><td>Describes everything below</td></tr>
+      <tr><td><code>GET /oauth2/authorize</code></td><td>The app, via the browser</td><td>Start sign-in → login page or straight back with a code</td></tr>
+      <tr><td><code>GET /login</code>, <code>/register</code>, <code>/</code></td><td>The user</td><td>Central sign-in, sign-up, home</td></tr>
+      <tr><td><code>GET /oauth2/authorization/google</code></td><td>Login page button</td><td>Sign in with Google</td></tr>
+      <tr><td><code>POST /oauth2/token</code></td><td>The app</td><td>Code + verifier (or refresh token) → tokens</td></tr>
+      <tr><td><code>GET /userinfo</code></td><td>The app</td><td>Who is signed in (with the access token)</td></tr>
+      <tr><td><code>GET /connect/logout</code></td><td>The app, via the browser</td><td>Sign out everywhere, back to the app</td></tr>
+      <tr><td><code>GET /oauth2/jwks</code></td><td>APIs</td><td>Public key</td></tr>
+      <tr><td><code>GET /api/users/me</code></td><td>Apps</td><td>The signed-in user (any token)</td></tr>
+      <tr><td><code>GET /api/users</code>, <code>DELETE /api/users/{id}</code></td><td>Admin apps</td><td>Needs ROLE_ADMIN; 403 for others</td></tr>
+      <tr><td><code>PUT /api/users/me/password</code></td><td>Profile page (any user)</td><td>Set my first password, or change it (needs the current one)</td></tr>
+      <tr><td><code>PUT /api/users/{id}/roles</code>, <code>GET /api/users/roles</code></td><td>Users page (admin)</td><td>Give / remove roles, with the safety rules</td></tr>
+      <tr><td><code>GET /swagger-ui.html</code>, <code>/v3/api-docs</code></td><td>Developers</td><td>API documentation; "Authorize" signs in through the central login (client <code>swagger-ui</code>)</td></tr>
+      <tr><td><code>GET /actuator/health</code>, <code>/info</code></td><td>Load balancer, Docker, you</td><td>Up or down; version</td></tr>
+      <tr><td><code>GET /actuator/prometheus</code></td><td>Prometheus (user <code>monitoring</code>)</td><td>All metrics</td></tr>
+      <tr><td><code>GET /actuator/metrics</code>, <code>/loggers</code></td><td>Admins</td><td>One metric; change log levels live</td></tr>
+      <tr><td><code>POST /api/users/invitations</code></td><td>Users page (admin)</td><td>Invite an email (invite-only sign-up)</td></tr>
+    </tbody>
+  </table>
+</div></section>
+
+<footer><div class="wrap">Central Auth Service · Spring Boot 3.5, Spring Authorization Server, MongoDB, React 18. Token values on this page are samples.</div></footer>
+
+<script>
+{
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $ = id => document.getElementById(id);
+
+/* ---------- Flow player ---------- */
+const LANES = [['Your app','browser'],['Google',''],['Central login','port 8081'],['MongoDB',''],['Your API','e.g. orders']];
+const IX = {B:0,G:1,A:2,M:3,O:4};
+const X = i => 90 + i * 180;
+const COL = {a:'var(--acc)', r:'var(--ref)', p:'var(--pro)', x:'currentColor'};
+// [from, to, label, colour kind, explanation]
+const FLOWS = [
+ {name:'First sign-in', intro:'The user opens the Account portal for the first time today.', steps:[
+  ['B','A','/oauth2/authorize?client_id…','x','No token yet, so the app sends the browser to the central login with its client_id, callback address, a state value and the PKCE challenge.'],
+  ['A','A','no SSO session → /login','x','The central login checks the app is registered and the callback address matches, then remembers the request and shows its login page.'],
+  ['B','A','POST /login email + password','x','The user signs in on the central page (light or dark). The form carries a CSRF token.'],
+  ['A','M','find user, BCrypt check','x','LocalUserDetailsService finds the user by email; Spring compares the password with the BCrypt hash.'],
+  ['A','A','create SSO session','r','A new session id is issued and remembered in an HttpOnly cookie on localhost:8081. This is what makes single sign-on work.'],
+  ['A','B','302 /callback?code=…&state','r','Back to the app\'s registered callback with a one-time code (valid a few minutes).'],
+  ['B','A','POST /oauth2/token code+verifier','r','The app swaps the code. The PKCE verifier proves it is the same app that started the sign-in.'],
+  ['A','A','check PKCE, add roles','a','SHA-256(verifier) must equal the challenge. TokenClaims reads the user from MongoDB and adds roles, email and login_method.'],
+  ['A','B','access + ID token','a','Signed with the central login\'s private key. The app shows its home page.']]},
+ {name:'Second app (no password)', intro:'Later the user opens another app, the Orders app.', steps:[
+  ['B','A','/oauth2/authorize?client_id=orders','x','The Orders app has no token, so it sends the browser to the central login, like any app.'],
+  ['A','A','SSO session found','r','The browser brings the session cookie. The user is already signed in: no login page.'],
+  ['A','B','302 /callback?code=…','r','Straight back to the Orders app with a code, usually in well under a second.'],
+  ['B','A','POST /oauth2/token','r','Same code swap with PKCE.'],
+  ['A','B','access token for orders','a','A new token, made for this app (aud = orders). The user never saw a password field.']]},
+ {name:'Google', intro:'"Continue with Google" on the central login page.', steps:[
+  ['B','A','/oauth2/authorize (app)','x','The app sent the user to the central login, which shows the login page.'],
+  ['B','A','Continue with Google','x','The button goes to /oauth2/authorization/google on the central login.'],
+  ['A','G','redirect to Google (PKCE)','x','The central login is an app of Google: it sends the browser to Google\'s sign-in page.'],
+  ['G','A','back with Google\'s code','p','Google sends the browser to http://localhost:8081/login/oauth2/code/google.'],
+  ['A','G','swap code (server, secret)','p','Server to server, with the central login\'s Google client secret.'],
+  ['G','A','Google ID token','p','Signed by Google: sub, email, email_verified, name, picture. Spring checks signature, aud, exp, nonce.'],
+  ['A','M','find, link or create user','x','FederatedUserService: known Google sign-in → that user; verified email of an existing user → linked; else a new user.'],
+  ['A','B','302 app /callback?code=…','r','SSO session created, back to the app. From here it is the same code swap as for email + password.']]},
+ {name:'Admin gives a role', intro:'Deepak (admin) clicks "Make admin" for Jane on the portal\'s Users page.', steps:[
+  ['B','A','PUT /api/users/jane/roles + Bearer','a','Body {"roles":["ROLE_USER","ROLE_ADMIN"]}. The portal sends Deepak\'s access token.'],
+  ['A','A','token has ROLE_ADMIN?','a','The /api/** filter chain checks the signature and hasRole("ADMIN"). A normal user gets 403 here.'],
+  ['A','M','check the rules','x','Known roles only, ROLE_USER kept, not your own admin role, never the last admin (countWithRole), not a pending invite.'],
+  ['A','M','save roles + log','x','MongoDB now has Jane\'s new roles. The log says who changed what: [ROLE_USER] → [ROLE_USER, ROLE_ADMIN].'],
+  ['A','B','200 updated user','x','The Users page shows the ADMIN badge.'],
+  ['B','A','Jane: next /oauth2/authorize','r','Jane\'s current token still says USER. Her next sign-in (or after 30 minutes) goes through the SSO session…'],
+  ['A','B','new token: ROLE_ADMIN','a','…and TokenClaims reads her roles fresh from MongoDB. Now she sees the Users page.']]},
+ {name:'Calling an API', intro:'The everyday case: no call to the central login at all.', steps:[
+  ['B','O','GET /api/orders + Bearer','a','The app sends its access token with every API call.'],
+  ['O','O','check sig, exp, iss, roles','a','With the public key downloaded once from /oauth2/jwks. Invalid → 401, missing role → 403.'],
+  ['O','B','200 your orders','x','jwt.getSubject() is the MongoDB user id, so the API returns only this user\'s data.']]},
+ {name:'Token expired', intro:'After 30 minutes the portal\'s token runs out.', steps:[
+  ['B','O','GET /api/… (old token)','a','The token\'s exp is in the past.'],
+  ['O','B','401','x','The API rejects it.'],
+  ['B','A','/oauth2/authorize again','x','The app sends the browser to the central login, remembering the page it was on.'],
+  ['A','A','SSO session still valid','r','No password: the session lasts 8 hours without activity.'],
+  ['A','B','302 /callback?code=…','r','Straight back.'],
+  ['B','A','POST /oauth2/token','r','Code swap.'],
+  ['A','B','new access token','a','Fresh roles from MongoDB too.'],
+  ['B','O','retry with new token','a','The user is back on the page they were on.']]},
+ {name:'Sign out', intro:'Signing out of one app signs the user out of the central login.', steps:[
+  ['B','A','/connect/logout?id_token_hint','x','The app sends the browser to the central logout with its ID token and the registered post-logout address.'],
+  ['A','A','end SSO session','r','The session is gone, so no app can get a new token without signing in again.'],
+  ['A','B','302 back to the app','x','To the app\'s registered post-logout address.'],
+  ['B','B','forget tokens','x','The app clears its tokens. Another app still holding a token can use it until it expires (max 30 min).'],
+  ['B','A','next visit → login page','x','Any app that sends the user to the central login now gets the login page.']]},
+ {name:'Your API', intro:'How another service checks tokens on its own.', steps:[
+  ['O','A','/.well-known/openid-configuration','x','At startup (issuer-uri): finds the jwks_uri and the issuer.'],
+  ['O','A','GET /oauth2/jwks','x','Downloads the public key once (again only when a new kid appears).'],
+  ['A','O','public key {kty, kid, n, e}','x','Only the public half: enough to check, impossible to sign.'],
+  ['B','O','request + Bearer token','a','Any app sends the token it got from the central login.'],
+  ['O','O','verify locally','a','Signature, exp, iss = http://localhost:8081, roles. No network call.'],
+  ['O','B','200','x','Done.']]}
+];
+let flow = 0, cur = 0, timer = null, raf = 0;
+
+function render(){
+  const f = FLOWS[flow], n = f.steps.length, H = 96 + n * 50 + 14;
+  let s = `<svg viewBox="0 0 900 ${H}" xmlns="http://www.w3.org/2000/svg">`;
+  s += '<defs>' + Object.entries(COL).map(([k,c]) => `<marker id="m${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:${c}"/></marker>`).join('') + '</defs>';
+  LANES.forEach(([name,sub],i) => {
+    const x = X(i);
+    s += `<line x1="${x}" y1="58" x2="${x}" y2="${H-6}" stroke="currentColor" stroke-opacity=".25" stroke-dasharray="4 5"/>`;
+    s += `<rect class="lane-box" x="${x-66}" y="10" width="132" height="46" rx="10"/>`;
+    s += `<text x="${x}" y="${sub?30:38}" text-anchor="middle" font-family="Outfit,sans-serif" font-weight="600" font-size="15" fill="currentColor">${name}</text>`;
+    if (sub) s += `<text x="${x}" y="47" text-anchor="middle" font-size="11.5" fill="currentColor" opacity=".7" font-family="Inter,sans-serif">${sub}</text>`;
+  });
+  f.steps.forEach(([a,b,label,k],i) => {
+    const y = 96 + i * 50, x1 = X(IX[a]), x2 = X(IX[b]);
+    s += `<g class="st hide" id="st${i}" style="color:${COL[k]}">`;
+    if (a === b) {
+      const d = x1 > 700 ? -1 : 1, w = 30 * d;
+      s += `<path class="ln" style="--len:80" d="M${x1+10*d} ${y-6} h${w} v16 h${-w+4*d}" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#m${k})"/>`;
+      s += `<text class="lb" x="${x1+48*d}" y="${y+7}" text-anchor="${d>0?'start':'end'}">${label}</text>`;
+    } else {
+      const d = x2 > x1 ? 1 : -1, sx = x1 + 12 * d, ex = x2 - 3 * d;
+      s += `<line class="ln" style="--len:${Math.abs(ex-sx)}" x1="${sx}" y1="${y}" x2="${ex}" y2="${y}" stroke="currentColor" stroke-width="2.5" marker-end="url(#m${k})"/>`;
+      s += `<text class="lb" x="${(x1+x2)/2}" y="${y-9}" text-anchor="middle">${label}</text>`;
+    }
+    s += `<circle cx="${x1}" cy="${y}" r="10" fill="var(--ink)"/><text x="${x1}" y="${y+4}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--bg)" font-family="Inter,sans-serif">${i+1}</text></g>`;
+  });
+  s += '<circle id="pkt" r="7" opacity="0"/></svg>';
+  $('seq').outerHTML = s.replace('<svg ', '<svg id="seq" role="img" aria-label="Sequence diagram: ' + f.name + '" ');
+  $('intro').textContent = f.intro;
+  $('steps').innerHTML = f.steps.map(([,,label,,desc],i) => `<li id="li${i}"><button data-i="${i}"><span class="n">${i+1}</span><span><span class="t"></span><span class="d"></span></span></button></li>`).join('');
+  f.steps.forEach(([,,label,,desc],i) => { const li = $('li'+i); li.querySelector('.t').textContent = label; li.querySelector('.d').textContent = desc; });
+  [...document.querySelectorAll('#tabs button')].forEach((b,i) => b.setAttribute('aria-pressed', i === flow));
+}
+
+function show(i){
+  const steps = FLOWS[flow].steps;
+  cur = Math.max(0, Math.min(i, steps.length - 1));
+  steps.forEach((_,j) => {
+    const g = $('st'+j);
+    g.classList.toggle('hide', j > cur);
+    g.classList.toggle('done', j < cur);
+    g.classList.remove('now');
+    if (j === cur) { void g.getBBox(); g.classList.add('now'); }
+    const li = $('li'+j);
+    li.className = j === cur ? 'cur' : j > cur ? 'fut' : '';
+  });
+  const ol = $('steps'); ol.scrollTop = $('li'+cur).offsetTop - 40;   // scroll only the list, never the page
+  packet();
+}
+
+function packet(){
+  cancelAnimationFrame(raf);
+  const p = $('pkt'), [a,b,,k] = FLOWS[flow].steps[cur];
+  if (reduce || a === b) { p.setAttribute('opacity', 0); return; }
+  const x1 = X(IX[a]), x2 = X(IX[b]), y = 96 + cur * 50, t0 = performance.now();
+  p.setAttribute('cy', y); p.style.fill = COL[k] === 'currentColor' ? 'var(--ink)' : COL[k];
+  const tick = t => {
+    const q = Math.min(1, (t - t0) / 650), e = 1 - (1 - q) ** 3;
+    p.setAttribute('cx', x1 + (x2 - x1) * e);
+    p.setAttribute('opacity', q < 1 ? 1 : 0);
+    if (q < 1) raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+}
+
+function stop(){ clearInterval(timer); timer = null; $('play').textContent = 'Play'; }
+function play(){
+  if (cur >= FLOWS[flow].steps.length - 1) show(0);
+  $('play').textContent = 'Pause';
+  timer = setInterval(() => { if (cur >= FLOWS[flow].steps.length - 1) stop(); else show(cur + 1); }, 2200);
+}
+
+$('tabs').innerHTML = FLOWS.map((f,i) => `<button data-f="${i}">${f.name}</button>`).join('');
+$('tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; stop(); flow = +b.dataset.f; render(); show(0); if (!reduce) play(); });
+$('steps').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; stop(); show(+b.dataset.i); });
+$('prev').onclick = () => { stop(); show(cur - 1); };
+$('next').onclick = () => { stop(); show(cur + 1); };
+$('restart').onclick = () => { stop(); show(0); };
+$('play').onclick = () => timer ? stop() : play();
+$('player').addEventListener('keydown', e => {
+  if (e.target.matches('input')) return;
+  if (e.key === 'ArrowRight') { stop(); show(cur + 1); }
+  if (e.key === 'ArrowLeft') { stop(); show(cur - 1); }
+});
+render(); show(0); if (!reduce) play();
+
+/* ---------- JWT demo ---------- */
+const b64 = s => btoa(unescape(encodeURIComponent(s))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const sign = s => { const al = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'; let h = 2166136261, out = '';
+  for (const c of 'private-key|' + s) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  for (let i = 0; i < 43; i++) { h = Math.imul(h ^ (h >>> 13), 2246822507) ^ i; out += al[(h >>> 7) & 63]; } return out; };
+const HEAD = {kid:'7f3c9a1e', alg:'RS256'};
+const BODY = {iss:'http://localhost:8081', sub:'6749b7e1c2a4f1234567890a', aud:'account-portal', scope:['openid','profile','email'], email:'jane@example.com', name:'Jane Doe', login_method:'local', roles:['ROLE_USER'], typ:'access', iat:1764570000, exp:1764571800};
+function jwt(mode){
+  const body = {...BODY, roles: mode === 'admin' ? ['ROLE_USER','ROLE_ADMIN'] : BODY.roles};
+  const h = b64(JSON.stringify(HEAD)), origP = b64(JSON.stringify(BODY)), p = b64(JSON.stringify(body));
+  const sigInToken = sign(h + '.' + origP), expected = sign(h + '.' + p);
+  $('jwtTok').innerHTML = `<span class="h-p">${h}</span>.<span class="p-p">${p}</span>.<span class="s-p">${sigInToken}</span>`;
+  $('jwtHead').textContent = '// header\n' + JSON.stringify(HEAD, null, 2);
+  $('jwtBody').textContent = '// payload\n' + JSON.stringify(body, null, 2);
+  const v = $('jwtVerdict');
+  if (mode === 'admin') { v.className = 'verdict bad'; v.textContent = `Rejected, 401. The payload changed, so the signature it needs is now "${expected.slice(0,10)}…", but the token still carries "${sigInToken.slice(0,10)}…". Only the private key could make a new one.`; }
+  else if (mode === 'old') { v.className = 'verdict bad'; v.textContent = 'Rejected, 401. The signature is fine, but exp (iat + 30 minutes) is in the past. The app gets a new token through the central login.'; }
+  else { v.className = 'verdict ok'; v.textContent = 'Accepted. Signature matches, exp is in the future, iss and typ are right. Spring now knows: user 6749…, ROLE_USER.'; }
+  document.querySelectorAll('[data-j]').forEach(b => b.setAttribute('aria-pressed', b.dataset.j === mode));
+}
+document.querySelectorAll('[data-j]').forEach(b => b.onclick = () => jwt(b.dataset.j));
+jwt('ok');
+
+/* ---------- Single sign-on demo ---------- */
+const SSO_TTL = 8 * 60, TOKEN_TTL = 30;
+let sso, now, ssoLog;
+function ssoReset(){ sso = {session: null, tokens: {portal: null, orders: null}}; now = 0; ssoLog = []; ssoDraw(); }
+function say(text, cls){ ssoLog.push([text, cls || '']); }
+function sessionValid(){ return sso.session !== null && now - sso.session <= SSO_TTL; }
+function openApp(app){
+  const label = app === 'portal' ? 'Account portal' : 'Orders app';
+  if (sso.tokens[app] !== null && now < sso.tokens[app]) { say(`${label}: still has a valid token, no redirect at all.`, 'ok'); return ssoDraw(); }
+  if (sessionValid()) {
+    say(`${label}: no valid token → central login → SSO session found → back with a code, no password.`, 'ok');
+  } else {
+    say(`${label}: no valid token → central login → no session → login page: the user types the password (or uses Google). A new SSO session starts.`, '');
+  }
+  sso.session = now;                                   // activity keeps the session alive
+  sso.tokens[app] = now + TOKEN_TTL;
+  ssoDraw();
+}
+function ssoDraw(){
+  const pill = (ok, text) => `<span class="pill ${ok ? 'ok' : 'bad'}">${text}</span>`;
+  const t = app => sso.tokens[app] === null ? pill(false, 'no token') : now < sso.tokens[app] ? pill(true, `token, ${sso.tokens[app] - now} min left`) : pill(false, 'token expired');
+  $('ssoState').innerHTML =
+    `<div class="c ${sessionValid() ? 'active' : 'revoked'}"><b>Central login</b>${sessionValid() ? pill(true, 'SSO session') : pill(false, 'not signed in')}</div>` +
+    `<div class="c"><b>Account portal</b>${t('portal')}</div><div class="c"><b>Orders app</b>${t('orders')}</div>`;
+  $('ssoLog').innerHTML = ssoLog.slice(-5).map(([text, cls]) => `<li class="${cls}" style="margin:4px 0"></li>`).join('');
+  [...$('ssoLog').children].forEach((li, i) => { li.textContent = ssoLog.slice(-5)[i][0]; });
+}
+$('ssoPortal').onclick = () => openApp('portal');
+$('ssoOrders').onclick = () => openApp('orders');
+$('ssoWait').onclick = () => { now += 40; say('40 minutes later: the apps\' 30-minute tokens have expired. The SSO session is still valid (8 h without activity).'); ssoDraw(); };
+$('ssoIdle').onclick = () => { now += 9 * 60; say('9 hours without activity: tokens and the SSO session have expired. The next app asks for the password.'); ssoDraw(); };
+$('ssoOut').onclick = () => { sso.session = null; sso.tokens.portal = null; say('Signed out in the portal: the central SSO session ends. The Orders app keeps its token until it expires, then needs the password.', 'bad'); ssoDraw(); };
+$('ssoReset').onclick = ssoReset;
+ssoReset();
+
+/* ---------- PKCE demo ---------- */
+const rnd = () => { const a = new Uint8Array(32); crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); };
+async function sha(s, hex){ const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+  return hex ? [...d].map(b => b.toString(16).padStart(2,'0')).join('') : btoa(String.fromCharCode(...d)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); }
+function pSet(v, c){ $('pVer').textContent = v; $('pCh').textContent = c; const m = $('pMsg'); m.className = 'verdict ok';
+  m.textContent = 'The app sends the code + verifier to /oauth2/token. The central login hashes the verifier, it matches the challenge → tokens issued.'; }
+pSet('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk', 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM');
+$('pNew').onclick = async () => { try { const v = rnd(); pSet(v, await sha(v)); } catch { $('pMsg').textContent = 'Your browser blocked the crypto API here; the example values above are from the PKCE standard (RFC 7636).'; } };
+$('pSteal').onclick = () => { const m = $('pMsg'); m.className = 'verdict bad';
+  m.textContent = 'The attacker sends the stolen code without the verifier (it never left the app). Central login: invalid_grant → no token.'; };
+
+/* ---------- Hash demo ---------- */
+async function hash(){ try { $('hOut').textContent = await sha($('hIn').value, true); } catch { $('hOut').textContent = 'SHA-256 is not available in this browser frame.'; } }
+$('hIn').addEventListener('input', hash); hash();
+
+/* ---------- JWKS fields ---------- */
+const N = 'qjkt3Wm52bmWAHiQ-LQ1rIe_9vKjy7vFQfY_kxktTIlSOGj0xiTKvfr2Cq9EEN8aKH4fJuEXE_FVaPAk49PvrAWi9vxgmc-P53aO3suPBo2pKWLuW6PeWFwXKjI3OydmJWHVeHXHQ2S4xmzIAa6M_tBdxJyYXyIpa2UP6vjdWENql0JUi6ZhYftpHly9QwT0pCFAOyPOSMj5B9-BYkqgrvQuRyYel71iEsbhYzZaiCbf7NIWm9aalUz-HMDpskX3jxQpKSN0Ouix2z9UjkqlhXaujl8UskS6lph7nu2gpHUT4D0-2dg2vjmFdJGttafjgV3YfmdyOyMOHEJpz9izeQ';
+const JWK = {
+  keys: ['keys', 'A list, because there can be more than one key. During a planned key change, the old and the new key are published together, so tokens signed with either one keep working. Your service currently has exactly one.'],
+  kty: ['kty: "RSA"', 'Key type. RSA means a public/private key pair (the central login signs with RS256 = RSA + SHA-256). Other possible values are "EC" (elliptic curve) and "oct" (a shared secret, never published).'],
+  e: ['e: "AQAB"', 'The public exponent, Base64URL encoded. "AQAB" is the bytes 01 00 01 = 65537, the value almost every RSA key uses. It is not secret.'],
+  kid: ['kid: "f300f209-…"', 'Key ID. Every access token carries the same kid in its header. A service reads the token\'s kid and picks the matching key from this list. The central login creates a new key (and a new kid) on every restart.'],
+  n: ['n: "qjkt3Wm5…"', 'The modulus: 342 Base64URL characters = 256 bytes = a 2048-bit number (617 decimal digits). It is the product of two secret primes. Together with e it lets anyone CHECK a signature; only the private key (which also needs the primes) can CREATE one.'],
+  d: ['…and no "d"', 'A private RSA key would also contain d, p, q, dp, dq and qi. None of them is here: this document only lets others verify, never sign. That is why it can be public.']
+};
+function jwkInfo(k){
+  const [title, text] = JWK[k];
+  $('jwkInfo').innerHTML = '<h3 style="margin-top:0"></h3><p></p>';
+  $('jwkInfo').querySelector('h3').textContent = title;
+  $('jwkInfo').querySelector('p').textContent = text;
+  document.querySelectorAll('.jk').forEach(el => el.classList.toggle('on', el.dataset.k === k));
+}
+const jk = (k, html) => `<span class="jk" tabindex="0" role="button" data-k="${k}">${html}</span>`;
+$('jwkJson').innerHTML =
+  `{\n  ${jk('keys','"keys"')}: [\n    {\n      ${jk('kty','"kty": "RSA"')},\n      ${jk('e','"e": "AQAB"')},\n      ${jk('kid','"kid": "f300f209-05bd-4ec2-b490-2c30201029f8"')},\n      ${jk('n','"n": "' + N + '"')}\n      ${jk('d','/* no "d": no private part */')}\n    }\n  ]\n}`;
+$('jwkJson').addEventListener('click', e => { const t = e.target.closest('.jk'); if (t) jwkInfo(t.dataset.k); });
+$('jwkJson').addEventListener('keydown', e => { const t = e.target.closest('.jk'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); jwkInfo(t.dataset.k); } });
+jwkInfo('kid');
+
+/* ---------- JWKS pipeline animation ---------- */
+const ST = [['Token arrives','Bearer eyJ…'],['Read kid','from header'],['Key cache','kid → key'],['Verify signature','with n and e'],['Check claims','exp, iss, typ'],['Result','']];
+const SX = i => 20 + i * 160;
+$('stages').innerHTML = ST.map(([a,b],i) => `<g class="stg" id="sg${i}"><rect x="${SX(i)}" y="120" width="130" height="84" rx="12"/><text x="${SX(i)+65}" y="155" text-anchor="middle" font-weight="600" font-size="14.5">${a}</text><text id="sgt${i}" x="${SX(i)+65}" y="177" text-anchor="middle" font-size="12" opacity=".75">${b}</text></g>`).join('');
+// [stage, log text, state ('', 'ok', 'bad'), fetch?]
+const SCEN = [
+ ['First request after start', [
+  [0,'A request comes in with a Bearer token.'],
+  [1,'Header says kid = f300f209…'],
+  [2,'The cache is empty (the service just started).','bad'],
+  [2,'Download /oauth2/jwks from the central login (found via issuer-uri), keep the key under its kid.','ok',true],
+  [3,'signatureᵉ mod n = SHA-256(header.payload): signed by the central login.','ok'],
+  [4,'exp in the future, iss = central-auth-service, typ = access.','ok'],
+  [5,'200: the controller runs, jwt.getSubject() = user id.','ok']]],
+ ['Every next request', [
+  [0,'Another request with a Bearer token.'],
+  [1,'kid = f300f209…'],
+  [2,'Found in the cache: no network call at all.','ok'],
+  [3,'Signature valid.','ok'],
+  [4,'Claims valid.','ok'],
+  [5,'200 in microseconds, the central login is not involved.','ok']]],
+ ['Central login restarted', [
+  [0,'A token signed after the restart arrives.'],
+  [1,'kid = 9a1c47e2… (new key)'],
+  [2,'Unknown kid: not in the cache.','bad'],
+  [2,'Download the JWKS again (Spring does this automatically on an unknown kid) → new key cached.','ok',true],
+  [3,'Signature valid with the new key.','ok'],
+  [4,'Claims valid.','ok'],
+  [5,'200','ok']]],
+ ['Old token after restart', [
+  [0,'A token signed BEFORE the restart arrives.'],
+  [1,'kid = f300f209… (the old key)'],
+  [2,'Not in the cache any more.','bad'],
+  [2,'Download the JWKS again: it only contains the new key.','bad',true],
+  [5,'401 invalid_token. The app sends the user through the central login again for a new token.','bad']]],
+ ['Forged or changed token', [
+  [0,'Someone changed "ROLE_USER" to "ROLE_ADMIN" in the payload.'],
+  [1,'kid = f300f209…'],
+  [2,'Key found in the cache.','ok'],
+  [3,'signatureᵉ mod n ≠ SHA-256(changed content): the signature belongs to the original content.','bad'],
+  [5,'401 invalid_token. Without the private key nobody can make a matching signature.','bad']]],
+ ['Expired token', [
+  [0,'A token issued 20 minutes ago.'],
+  [1,'kid = f300f209…'],
+  [2,'Key found.','ok'],
+  [3,'Signature valid.','ok'],
+  [4,'exp is in the past.','bad'],
+  [5,'401. The app gets a new token through the central login (no password while the SSO session lasts).','bad']]]
+];
+let jTimer = null, jScen = 0;
+function jReset(){
+  ST.forEach((_,i) => { $('sg'+i).setAttribute('class','stg'); });
+  $('sgt5').textContent = ''; $('fetchArrow').setAttribute('opacity', .15);
+  $('jLog').innerHTML = ''; $('jTok').setAttribute('opacity', 0);
+}
+function jStep(k){
+  const [stage, text, state, fetch] = SCEN[jScen][1][k];
+  ST.forEach((_,i) => { const g = $('sg'+i); if (i === stage) g.setAttribute('class', 'stg on ' + (state || '')); else if (g.getAttribute('class').includes(' on')) g.setAttribute('class', g.getAttribute('class').replace(' on','')); });
+  if (fetch) $('fetchArrow').setAttribute('opacity', 1);
+  if (stage === 5) $('sgt5').textContent = text.slice(0, 3);
+  const t = $('jTok'); t.setAttribute('opacity', 1); t.style.transition = reduce ? 'none' : 'transform .6s ease';
+  t.style.transform = `translate(${SX(stage) + 65}px, 100px)`;
+  const li = document.createElement('li'); li.className = state || ''; li.textContent = text; $('jLog').appendChild(li);
+}
+function jPlay(i){
+  clearInterval(jTimer); jScen = i; jReset();
+  document.querySelectorAll('#jScen button').forEach((b,j) => b.setAttribute('aria-pressed', j === i));
+  const steps = SCEN[i][1];
+  if (reduce) { steps.forEach((_,k) => jStep(k)); return; }
+  let k = 0; jStep(k++);
+  jTimer = setInterval(() => { if (k >= steps.length) { clearInterval(jTimer); return; } jStep(k++); }, 1300);
+}
+$('jScen').innerHTML = SCEN.map((s,i) => `<button data-s="${i}">${s[0]}</button>`).join('');
+$('jScen').addEventListener('click', e => { const b = e.target.closest('button'); if (b) jPlay(+b.dataset.s); });
+jPlay(0);
+
+/* ---------- Tiny RSA demo ---------- */
+const modPow = (b, e, m) => { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = r * b % m; b = b * b % m; e >>= 1n; } return r; };
+const RN = 3233n, RE = 17n, RD = 2753n;
+let rsaSig = null, rsaSigned = null;
+const rsaM = () => { const v = parseInt($('rsaM').value, 10); return Number.isFinite(v) && v > 0 && v < 3233 ? BigInt(v) : null; };
+const rsaOut = (cls, text) => { $('rsaOut').className = 'verdict ' + cls; $('rsaOut').textContent = text; };
+$('rsaSign').onclick = () => { const m = rsaM(); if (m === null) return rsaOut('bad', 'Enter a number from 1 to 3232.');
+  rsaSig = modPow(m, RD, RN); rsaSigned = m; rsaOut('ok', `Central login: signature = ${m}^2753 mod 3233 = ${rsaSig}. It sends the token with this signature.`); };
+$('rsaTamper').onclick = () => { const m = rsaM(); if (m === null) return; $('rsaM').value = String((m % 3232n) + 1n);
+  rsaOut('bad', `Someone changed the token, so its fingerprint is now ${$('rsaM').value}. The signature stays ${rsaSig ?? '(none yet)'}. Now press "Verify with e".`); };
+$('rsaVerify').onclick = () => { const m = rsaM(); if (rsaSig === null) return rsaOut('bad', 'Sign first.'); if (m === null) return;
+  const back = modPow(rsaSig, RE, RN);
+  if (back === m) rsaOut('ok', `Other service: ${rsaSig}^17 mod 3233 = ${back} = the fingerprint. Valid: only d could have made this signature.`);
+  else rsaOut('bad', `Other service: ${rsaSig}^17 mod 3233 = ${back}, but the token's fingerprint is ${m}. Rejected (401).`); };
+
+/* ---------- Account linking scenarios ---------- */
+const LINKS = [
+ ['Password first, then Google', [['Deepak', 'google', 'USER', 'ok']],
+  'Your email sign-up was never verified. Google proves you own the address, so Google is linked and the password is removed: from now on you sign in with Google.'],
+ ['Someone registers your email first', [['(taken back by you)', 'google', 'USER', 'ok']],
+  'An attacker signed up with your email and their password. When you sign in with Google (verified), the account becomes yours and the attacker\'s password stops working. Without this rule, they would get into your account.'],
+ ['Former Keycloak admin', [['Deepak', 'google', 'ADMIN', 'ok']],
+  'Keycloak is gone: at startup the migration removed the Keycloak sign-in methods but kept the user and roles. You click Google with the same email (verified), it is linked, and you are still ADMIN.'],
+ ['Password sign-up with a used email', [['Deepak', 'google', 'ADMIN', 'ok'], ['blocked', 'local', '409', 'bad']],
+  'The sign-up page says "This email is already registered with Google. Please sign in with Google. You can add a password on your profile page." Adding a password from the sign-up page would let anyone take over the account; from the profile page, only the signed-in owner can.'],
+ ['Google, then a password', [['Deepak', 'google, local', 'ADMIN', 'ok']],
+  'You signed up with Google and have no password. Signed in, you open Profile → "Set a password". The same user gets an Email sign-in method: the login page now accepts Google or your email + password. Changing it later asks for the current password.'],
+ ['Invited, then signs up', [['Jane', 'local', 'USER', 'ok']],
+  'An admin invited jane@example.com. Jane signs up with a password (or Google): the invitation becomes her account, always as USER.']];
+function linkShow(i){
+  const [, users, text] = LINKS[i];
+  $('linkUsers').innerHTML = users.map(([n, m, role, st]) => `<div class="c ${st === 'ok' ? 'active' : 'revoked'}"><b>${n}</b>${m}<br>${role}</div>`).join('');
+  $('linkText').textContent = text;
+  document.querySelectorAll('#links button').forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+}
+$('links').innerHTML = LINKS.map((l, i) => `<button data-l="${i}">${l[0]}</button>`).join('');
+$('links').addEventListener('click', e => { const b = e.target.closest('button'); if (b) linkShow(+b.dataset.l); });
+linkShow(0);
+
+/* ---------- Roles demo (same rules as UserService.changeRoles) ---------- */
+const R0 = () => [{n:'Deepak', id:'deepak', roles:['ROLE_USER','ROLE_ADMIN'], me:true},
+                  {n:'Jane', id:'jane', roles:['ROLE_USER']},
+                  {n:'Ravi', id:'ravi', roles:['ROLE_USER'], invited:true}];
+let rUsers = R0();
+const RACT = [
+ ['Make Jane admin', 'jane', ['ROLE_USER','ROLE_ADMIN']],
+ ['Remove Jane\'s admin', 'jane', ['ROLE_USER']],
+ ['Remove my own admin', 'deepak', ['ROLE_USER']],
+ ['Make Ravi (invited) admin', 'ravi', ['ROLE_USER','ROLE_ADMIN']],
+ ['Give Jane ROLE_GOD', 'jane', ['ROLE_USER','ROLE_GOD']],
+ ['Jane (USER) makes herself admin', 'jane', ['ROLE_USER','ROLE_ADMIN'], true],
+ ['Reset', null]];
+function rDraw(){
+  $('rTable').innerHTML = rUsers.map(u => `<div class="c ${u.invited ? 'used' : 'active'}"><b>${u.n}${u.me ? ' (you)' : ''}</b>${u.invited ? 'Invited' : u.roles.includes('ROLE_ADMIN') ? 'ADMIN' : 'USER'}</div>`).join('');
+}
+function rDo(i){
+  const [label, id, wanted, asJane] = RACT[i];
+  document.querySelectorAll('#rUsers button').forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+  const out = (ok, t) => { $('rOut').className = 'verdict ' + (ok ? 'ok' : 'bad'); $('rOut').textContent = t; };
+  if (!id) { rUsers = R0(); rDraw(); $('rCode').textContent = 'PUT /api/users/{id}/roles'; return out(true, 'Back to the start.'); }
+  $('rCode').textContent = `PUT /api/users/${id}/roles\n{ "roles": ${JSON.stringify(wanted)} }`;
+  const u = rUsers.find(x => x.id === id), roles = [...new Set(['ROLE_USER', ...wanted])];
+  const admins = rUsers.filter(x => x.roles.includes('ROLE_ADMIN')).length;
+  if (asJane && !rUsers.find(x => x.id === 'jane').roles.includes('ROLE_ADMIN')) return out(false, '403 Forbidden: Jane\'s token has no ROLE_ADMIN. Nobody can make themselves admin.');
+  if (roles.some(r => !['ROLE_USER','ROLE_ADMIN'].includes(r))) return out(false, '400: Unknown role ROLE_GOD. Allowed: APP_ROLES = ROLE_USER, ROLE_ADMIN.');
+  if (u.invited) return out(false, '400: This user has not signed in yet. Invitations start as ROLE_USER.');
+  const losing = u.roles.includes('ROLE_ADMIN') && !roles.includes('ROLE_ADMIN');
+  if (losing && u.me) return out(false, '400: You cannot remove your own admin role. Ask another admin.');
+  if (losing && admins <= 1) return out(false, '400: The last admin cannot lose the admin role.');
+  u.roles = roles; rDraw();
+  out(true, `200: ${u.n} is now ${roles.includes('ROLE_ADMIN') ? 'ADMIN' : 'USER'}. Logged. ${u.n}'s next token carries the change.`);
+}
+$('rUsers').innerHTML = RACT.map((a, i) => `<button data-r="${i}">${a[0]}</button>`).join('');
+$('rUsers').addEventListener('click', e => { const b = e.target.closest('button'); if (b) rDo(+b.dataset.r); });
+rDraw();
+
+/* ---------- Sign-up policy demo (same rules as UserService.checkSignUpAllowed) ---------- */
+const MODES = ['invite', 'domains', 'open'];
+let suMode = 'invite';
+function suCheck(){
+  const email = $('suEmail').value.trim().toLowerCase();
+  const out = (ok, t) => { $('suOut').className = 'verdict ' + (ok ? 'ok' : 'bad'); $('suOut').textContent = t; };
+  document.querySelectorAll('#suMode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === suMode));
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return out(false, 'Not a valid email address.');
+  if (email === 'admin@example.com') return out(true, 'Allowed: ADMIN_EMAILS can always sign up. With Google (verified) and no admin yet, this person becomes the first admin.');
+  if (email === 'jane@example.com') return out(true, 'Allowed: an admin invited this email (works in every mode). The invitation becomes the account, as ROLE_USER.');
+  if (suMode === 'open') return out(true, 'Allowed (open). New account with ROLE_USER only.');
+  if (suMode === 'domains') return email.endsWith('@mycompany.com')
+    ? out(true, 'Allowed: @mycompany.com is in SIGNUP_ALLOWED_DOMAINS. New account with ROLE_USER.')
+    : out(false, '403 on the login page: "Sign-up is only open to mycompany.com addresses."');
+  return out(false, '403 on the login page: "Sign-up is by invitation only. Ask an administrator to invite you."');
+}
+$('suMode').innerHTML = MODES.map(m => `<button data-m="${m}">${m}</button>`).join('');
+$('suMode').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { suMode = b.dataset.m; suCheck(); } });
+$('suEmail').addEventListener('input', suCheck);
+suCheck();
+
+/* ---------- Monitoring demo: one request, one traceId ---------- */
+const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, '0')).join('');
+const W = {lines: [], counts: {}};
+const WACT = [
+ ['Wrong password', 'POST /login', '302 → /login?error', [
+   ['WARN', 'AUDIT', 'login.failure method=local reason=bad_credentials email=jane@example.com ip=203.0.113.7']],
+   ['auth_login_total{method="local",result="failure",reason="bad_credentials"}']],
+ ['Google, not invited', 'GET /login/oauth2/code/google', '302 → /login?error  "Sign-up is by invitation only…"', [
+   ['INFO', 'AUDIT', 'signup.refused method=google email=stranger@gmail.com'],
+   ['WARN', 'AUDIT', 'login.failure method=google reason=signup_not_allowed email=null ip=198.51.100.4']],
+   ['auth_signup_total{method="google",result="refused"}', 'auth_login_total{method="google",result="failure",reason="signup_not_allowed"}']],
+ ['Sign in + token', 'POST /login → POST /oauth2/token', '200 access token for account-portal', [
+   ['INFO', 'AUDIT', 'login.success method=local user=u-jane ip=203.0.113.7']],
+   ['auth_login_total{method="local",result="success",reason="none"}', 'auth_tokens_issued_total{client="account-portal"}']],
+ ['Admin makes Jane admin', 'PUT /api/users/u-jane/roles', '200', [
+   ['INFO', 'AUDIT', 'admin.role_change by=u-deepak target=u-jane roles=[ROLE_USER] -> [ROLE_USER, ROLE_ADMIN]']],
+   ['auth_admin_actions_total{action="role_change"}']],
+ ['USER opens /actuator/metrics', 'GET /actuator/metrics', '403 Forbidden', [], []]];
+function wDo(i){
+  const [, req, resp, logs, metrics] = WACT[i];
+  document.querySelectorAll('#wActs button').forEach((b, j) => b.setAttribute('aria-pressed', j === i));
+  const trace = hex(16), t = new Date().toTimeString().slice(0, 8);
+  $('wResp').innerHTML = `${req}<br>→ ${resp}<br>X-Trace-Id: <b style="color:var(--acc)">${trace}</b>`;
+  const mine = logs.length ? logs : [['DEBUG', 'o.s.s.w.FilterChainProxy', `Securing ${req.split(' → ')[0]}`]];
+  mine.forEach(([lvl, who, msg]) => W.lines.push({trace, html: `${t} ${lvl.padEnd(5)} [central-auth-service,<b style="color:var(--acc)">${trace}</b>,${hex(8)}] ${who} : ${msg}`}));
+  W.lines = W.lines.slice(-8);
+  $('wLog').innerHTML = W.lines.map(l => `<div style="${l.trace === trace ? 'background:color-mix(in srgb,var(--acc) 14%,transparent);border-radius:6px' : 'opacity:.55'}">${l.html}</div>`).join('');
+  $('wLog').scrollTop = $('wLog').scrollHeight;
+  metrics.forEach(m => W.counts[m] = (W.counts[m] || 0) + 1);
+  const keys = Object.keys(W.counts);
+  $('wMetrics').innerHTML = keys.length
+    ? keys.map(k => `${k}<span style="font-weight:700"> ${W.counts[k]}.0</span>`).join('<br>') + `<br><span style="opacity:.6">(+ application="central-auth-service" on every line)</span>`
+    : 'Nothing counted: a 403 is not a sign-in. It shows up in http_server_requests_seconds_count{status="403"}.';
+}
+$('wActs').innerHTML = WACT.map((a, i) => `<button data-w="${i}">${a[0]}</button>`).join('');
+$('wActs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) wDo(+b.dataset.w); });
+
+/* ---------- Theme button: Auto → Light → Dark ---------- */
+const THEMES = ['auto', 'light', 'dark'];
+const ICON = {
+  auto: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>',
+  light: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  dark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>'
+};
+let theme = THEMES.includes(document.documentElement.dataset.theme) ? document.documentElement.dataset.theme : 'auto';
+function applyTheme(){
+  if (theme === 'auto') delete document.documentElement.dataset.theme;   // follow the device setting
+  else document.documentElement.dataset.theme = theme;
+  try { theme === 'auto' ? localStorage.removeItem('theme') : localStorage.setItem('theme', theme); } catch (e) {}
+  const label = {auto: 'Auto', light: 'Light', dark: 'Dark'}[theme];
+  $('theme').innerHTML = ICON[theme] + '<span>' + label + '</span>';
+  $('theme').title = 'Theme: ' + label + ' (click to change)';
+}
+$('theme').onclick = () => { theme = THEMES[(THEMES.indexOf(theme) + 1) % 3]; applyTheme(); };
+applyTheme();
+
+/* ---------- Copy buttons ---------- */
+document.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => {
+  try { await navigator.clipboard.writeText($(b.dataset.copy).textContent); b.textContent = 'Copied'; }
+  catch { b.textContent = 'Select and copy'; }
+  setTimeout(() => b.textContent = 'Copy', 1800);
+});
+}
+</script>
+</body>
+</html>

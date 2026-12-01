@@ -1,0 +1,175 @@
+server:
+  port: 8081
+  error:
+    include-message: always
+  servlet:
+    session:
+      timeout: ${SSO_SESSION_TIMEOUT:8h}   # how long the central login (SSO session) lasts without activity
+  # Behind a load balancer / proxy (cloud): "framework" makes the real client IP and https:// visible
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
+
+
+spring:
+  application:
+    name: central-auth-service
+  config:
+    # Private settings (Google secret, passwords, ...) come from .env in the folder the app runs in.
+    # Real environment variables win. No .env (e.g. on a server) is fine: "optional".
+    import: optional:file:.env[.properties]
+
+  data:
+    mongodb:
+      uri: ${MONGODB_URI:mongodb://localhost:27017/central_auth}
+      auto-index-creation: true
+
+  security:
+    oauth2:
+      # ------------------------------------------------------------------
+      # 1. This service is the login server (OpenID Connect provider).
+      #    Every app that uses the central login is registered below.
+      # ------------------------------------------------------------------
+      authorizationserver:
+        issuer: ${AUTH_ISSUER:http://localhost:8081}
+        client:
+          # Callback addresses must use 127.0.0.1, not "localhost" (OAuth 2.1 rule enforced by Spring Authorization Server).
+          account-portal:                                  # the React app (Account & Admin portal)
+            registration:
+              client-id: account-portal
+              client-authentication-methods: none          # browser app: no secret, PKCE instead
+              authorization-grant-types: authorization_code
+              redirect-uris: http://127.0.0.1:5173/callback
+              post-logout-redirect-uris: http://127.0.0.1:5173/
+              scopes: openid,profile,email
+            require-proof-key: true
+            token:
+              access-token-time-to-live: 30m
+
+          postman:                                         # Postman's "Get New Access Token" button
+            registration:
+              client-id: postman
+              client-authentication-methods: none
+              authorization-grant-types: authorization_code
+              redirect-uris: https://oauth.pstmn.io/v1/callback
+              scopes: openid,profile,email
+            require-proof-key: true
+
+          swagger-ui:                                      # "Authorize" button in Swagger UI (API docs)
+            registration:
+              client-id: swagger-ui
+              client-authentication-methods: none
+              authorization-grant-types: authorization_code
+              redirect-uris: ${SWAGGER_REDIRECT_URI:http://127.0.0.1:8081/swagger-ui/oauth2-redirect.html}
+              scopes: openid,profile,email
+            require-proof-key: true
+
+          # Template for a server-side app (Spring Boot, Node, ...): it can keep a secret,
+          # so it also gets refresh tokens. Uncomment and adapt to add an app.
+          # orders-app:
+          #   registration:
+          #     client-id: orders-app
+          #     client-secret: "{noop}change-me"
+          #     client-authentication-methods: client_secret_basic
+          #     authorization-grant-types: authorization_code,refresh_token
+          #     redirect-uris: http://127.0.0.1:8083/login/oauth2/code/central
+          #     post-logout-redirect-uris: http://127.0.0.1:8083/
+          #     scopes: openid,profile,email
+          #   token:
+          #     access-token-time-to-live: 15m
+          #     refresh-token-time-to-live: 7d
+          #     reuse-refresh-tokens: false              # rotate refresh tokens
+
+      # ------------------------------------------------------------------
+      # 2. "Continue with Google" on the central login page
+      #    Google Cloud Console redirect URI: http://localhost:8081/login/oauth2/code/google
+      # ------------------------------------------------------------------
+      client:
+        registration:
+          google:
+            client-id: ${GOOGLE_CLIENT_ID:set-in-.env}
+            client-secret: ${GOOGLE_CLIENT_SECRET:set-in-.env}
+            scope: openid,profile,email
+
+app:
+  # First admin: these emails get ROLE_ADMIN when they sign in with a VERIFIED email (Google),
+  # only while no admin exists yet. After that, admins manage roles in the Account portal.
+  admin-emails: ${ADMIN_EMAILS:}
+
+  # Who may create an account: invite (only invited emails), domains (allowed-domains), open (anyone)
+  signup:
+    mode: ${SIGNUP_MODE:invite}
+    allowed-domains: ${SIGNUP_ALLOWED_DOMAINS:}
+
+  # Roles an admin can give in the portal (ROLE_USER is always kept)
+  roles: ${APP_ROLES:ROLE_USER,ROLE_ADMIN}
+
+  # Browser apps allowed to call the token endpoint and /api/** directly. Comma-separated.
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://127.0.0.1:5173,http://127.0.0.1:8081}   # portal, Swagger UI
+  # Shown on the central home page after signing in directly (not coming from an app)
+  portal-url: ${PORTAL_URL:http://127.0.0.1:5173}
+
+  # Password of the "monitoring" user that Prometheus uses for /actuator/prometheus (HTTP Basic).
+  # Empty = nobody can read the metrics.
+  monitoring:
+    password: ${MONITORING_PASSWORD:}
+
+# ---------------------------------------------------------------- API documentation (Swagger)
+# Open http://127.0.0.1:8081/swagger-ui.html (127.0.0.1, like the portal: the sign-in comes back there).
+springdoc:
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
+    operations-sorter: method
+    oauth:
+      client-id: swagger-ui
+      use-pkce-with-authorization-code-grant: true
+      scopes: openid,profile,email
+  paths-to-match: /api/**
+
+# ---------------------------------------------------------------- monitoring (Actuator)
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics,loggers   # /env, /beans, … stay off (they show internals)
+  endpoint:
+    health:
+      show-details: when-authorized   # UP/DOWN for everyone, MongoDB / disk details only for admins
+      roles: ROLE_ADMIN
+      probes:
+        enabled: true                 # /actuator/health/liveness and /readiness (Docker, Kubernetes)
+  info:
+    env:
+      enabled: true                   # the info.* values below
+    java:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}   # every metric says which service it came from
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true    # response-time percentiles in Grafana
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLE_RATE:1.0}   # share of requests traced (1.0 = all). Every request still gets a traceId.
+  # To move the monitoring endpoints to their own port (not opened to the internet): MANAGEMENT_SERVER_PORT=8091
+
+info:
+  app:
+    name: ${spring.application.name}
+    description: Central login (single sign-on) for all apps
+
+# ---------------------------------------------------------------- logging
+# Every line shows [central-auth-service,traceId,spanId] (added by Spring when tracing is on).
+# Security events go to the AUDIT logger (see AuthEvents). JSON logs: run with SPRING_PROFILES_ACTIVE=prod.
+logging:
+  level:
+    com.centralauth: DEBUG
+    AUDIT: INFO
+  file:
+    name: ${LOG_FILE:}                # e.g. logs/central-auth.log; empty = console only
+  logback:
+    rollingpolicy:
+      max-file-size: 10MB
+      max-history: 7

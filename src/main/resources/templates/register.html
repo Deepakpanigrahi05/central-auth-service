@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create account · Central Auth</title>
+  <script th:src="@{/js/theme.js}"></script>
+  <link rel="stylesheet" th:href="@{/css/auth.css}">
+</head>
+<body>
+<button class="theme" id="theme" type="button" aria-label="Colour theme"></button>
+
+<main class="card">
+  <div class="brand">Central Auth</div>
+  <h1>Create account</h1>
+  <p class="muted">Use it to sign in to every app</p>
+
+  <p class="alert error" role="alert" th:if="${error}" th:text="${error}">This email is already registered</p>
+
+  <form class="form" method="post" th:action="@{/register}">
+    <label>Name
+      <input name="name" autocomplete="name" required th:value="${name}">
+    </label>
+    <label>Email
+      <input type="email" name="email" autocomplete="email" required th:value="${email}">
+    </label>
+    <label>Password <span class="muted" style="margin:0;font-weight:400">(at least 8 characters)</span>
+      <input type="password" name="password" autocomplete="new-password" minlength="8" required>
+    </label>
+    <button class="btn primary" type="submit">Create account</button>
+  </form>
+
+  <div class="divider" th:unless="${providers.isEmpty()}">or sign up with</div>
+  <a class="btn" th:each="p : ${providers}" th:href="@{/oauth2/authorization/{id}(id=${p.id})}"
+     th:text="${p.name}">Google</a>
+
+  <p class="small">Already have an account? <a th:href="@{/login}">Sign in</a></p>
+</main>
+</body>
+</html>

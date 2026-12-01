@@ -1,0 +1,22 @@
+# Production settings: SPRING_PROFILES_ACTIVE=prod (together with the normal application.yml)
+
+logging:
+  structured:
+    format:
+      console: ecs        # one JSON object per line (Elastic Common Schema) with traceId and spanId, for log tools
+  level:
+    com.centralauth: INFO
+
+management:
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLE_RATE:0.1}   # trace details for 10% of requests
+
+springdoc:                # API docs off in production unless SWAGGER_ENABLED=true
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:false}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:false}
+
+server:
+  forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:framework}   # usually behind a load balancer

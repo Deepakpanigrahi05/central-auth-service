@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Signed in · Central Auth</title>
+  <script th:src="@{/js/theme.js}"></script>
+  <link rel="stylesheet" th:href="@{/css/auth.css}">
+</head>
+<body>
+<button class="theme" id="theme" type="button" aria-label="Colour theme"></button>
+
+<main class="card">
+  <div class="brand">Central Auth</div>
+  <h1>You're signed in</h1>
+  <p class="muted">Every app that uses Central Auth will now let you in without a password.</p>
+
+  <div class="who" th:if="${user}">
+    <strong th:text="${user.name}">Deepak</strong>
+    <span class="muted" style="margin:0" th:text="${user.email}">deepak@example.com</span>
+    <span><span class="badge" th:each="role : ${user.roles}" th:text="${#strings.replace(role, 'ROLE_', '')}">USER</span></span>
+  </div>
+
+  <a class="btn primary" th:href="${portalUrl}">Open the Account portal</a>
+  <form method="post" th:action="@{/logout}">
+    <button class="btn" type="submit">Sign out</button>
+  </form>
+</main>
+</body>
+</html>
