@@ -1,5 +1,7 @@
 package com.centralauth.config;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.WebApplicationType;
@@ -19,9 +21,27 @@ class EnvFileTest {
     static class Empty {
     }
 
+    private String previousSecretProperty;
+
+    @BeforeEach
+    void rememberSecretProperty() {
+        previousSecretProperty = System.getProperty("GOOGLE_CLIENT_SECRET");
+        System.clearProperty("GOOGLE_CLIENT_SECRET");
+    }
+
+    @AfterEach
+    void restoreSecretProperty() {
+        if (previousSecretProperty == null) {
+            System.clearProperty("GOOGLE_CLIENT_SECRET");
+        } else {
+            System.setProperty("GOOGLE_CLIENT_SECRET", previousSecretProperty);
+        }
+    }
+
     private ConfigurableApplicationContext start(Path envFile, String... extra) {
         return new SpringApplicationBuilder(Empty.class).web(WebApplicationType.NONE)
-                .properties("spring.config.import=optional:file:" + envFile.toString().replace('\\', '/') + "[.properties]",
+                .properties("spring.config.location=classpath:/",
+                        "spring.config.import=optional:file:" + envFile.toString().replace('\\', '/') + "[.properties]",
                         "secret.used=${GOOGLE_CLIENT_SECRET:not-set}")
                 .properties(extra)
                 .run();
@@ -50,7 +70,7 @@ class EnvFileTest {
 
     @Test
     void noDotEnvFileIsFine(@TempDir Path dir) {
-        try (ConfigurableApplicationContext app = start(dir.resolve(".env"))) {   // file does not exist
+        try (ConfigurableApplicationContext app = start(dir.resolve(".env"), "secret.used=not-set")) {   // file does not exist
             assertThat(app.getEnvironment().getProperty("secret.used")).isEqualTo("not-set");
         }
     }

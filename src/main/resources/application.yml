@@ -1,5 +1,5 @@
 server:
-  port: 8081
+  port: ${PORT:8081}          # platforms such as Vercel, Render or Heroku give the port in PORT; 8081 otherwise
   error:
     include-message: always
   servlet:
@@ -37,8 +37,8 @@ spring:
               client-id: account-portal
               client-authentication-methods: none          # browser app: no secret, PKCE instead
               authorization-grant-types: authorization_code
-              redirect-uris: http://127.0.0.1:5173/callback
-              post-logout-redirect-uris: http://127.0.0.1:5173/
+              redirect-uris: ${PORTAL_URL:http://127.0.0.1:5173}/callback          # production: PORTAL_URL=https://portal.example.com
+              post-logout-redirect-uris: ${PORTAL_URL:http://127.0.0.1:5173}/
               scopes: openid,profile,email
             require-proof-key: true
             token:
