@@ -1,5 +1,10 @@
 package com.centralauth.web;
 
+import com.centralauth.apps.App;
+import com.centralauth.apps.AppRepository;
+import com.centralauth.audit.AuditLogRepository;
+import com.centralauth.secrets.SecretRepository;
+import com.centralauth.settings.SettingsRepository;
 import com.centralauth.user.UserDataMigration;
 import com.centralauth.user.UserRepository;
 import org.junit.jupiter.api.Test;
@@ -28,6 +33,10 @@ class ApiDocsTest {
 
     @Autowired MockMvc mvc;
     @MockitoBean UserRepository userRepository;
+    @MockitoBean SettingsRepository settingsRepository;   // MongoDB is replaced: no stored settings → environment values
+    @MockitoBean AuditLogRepository auditLogRepository;
+    @MockitoBean AppRepository appRepository;
+    @MockitoBean SecretRepository secretRepository;   // no secrets stored → environment values, new signing key
     @MockitoBean UserDataMigration migration;
 
     @Test
@@ -53,6 +62,14 @@ class ApiDocsTest {
 
     @Test
     void swaggerUiIsARegisteredAppOfTheCentralLogin() throws Exception {
+        // Apps live in MongoDB (replaced here): this is the swagger-ui app as AppImport copies it from application.yml
+        App swagger = new App();
+        swagger.setId("swagger-id");
+        swagger.setClientId("swagger-ui");
+        swagger.setName("swagger-ui");
+        swagger.setRedirectUris(java.util.List.of("http://127.0.0.1:8081/swagger-ui/oauth2-redirect.html"));
+        org.mockito.Mockito.when(appRepository.findByClientId("swagger-ui")).thenReturn(java.util.Optional.of(swagger));
+
         String authorize = UriComponentsBuilder.fromPath("/oauth2/authorize")
                 .queryParam("response_type", "code").queryParam("client_id", "swagger-ui")
                 .queryParam("redirect_uri", "http://127.0.0.1:8081/swagger-ui/oauth2-redirect.html")

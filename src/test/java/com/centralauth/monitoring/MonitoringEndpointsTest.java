@@ -2,6 +2,10 @@ package com.centralauth.monitoring;
 
 import com.centralauth.user.LinkedIdentity;
 import com.centralauth.user.User;
+import com.centralauth.apps.AppRepository;
+import com.centralauth.audit.AuditLogRepository;
+import com.centralauth.secrets.SecretRepository;
+import com.centralauth.settings.SettingsRepository;
 import com.centralauth.user.UserDataMigration;
 import com.centralauth.user.UserRepository;
 import com.nimbusds.jose.jwk.source.JWKSource;
@@ -60,6 +64,10 @@ class MonitoringEndpointsTest {
     @Autowired JWKSource<SecurityContext> keys;
     @Autowired AuthEvents events;
     @MockitoBean UserRepository userRepository;
+    @MockitoBean SettingsRepository settingsRepository;   // MongoDB is replaced: no stored settings → environment values
+    @MockitoBean AuditLogRepository auditLogRepository;
+    @MockitoBean AppRepository appRepository;
+    @MockitoBean SecretRepository secretRepository;   // no secrets stored → environment values, new signing key
     @MockitoBean UserDataMigration migration;          // needs a real MongoDB
 
     /** An access token as the central login would issue it. */

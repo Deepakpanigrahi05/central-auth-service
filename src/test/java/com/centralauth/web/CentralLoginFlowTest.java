@@ -5,13 +5,24 @@ import com.centralauth.auth.LocalUserDetailsService;
 import com.centralauth.auth.TokenClaims;
 import com.centralauth.config.JwtConfig;
 import com.centralauth.config.SecurityConfig;
+import com.centralauth.apps.App;
+import com.centralauth.apps.AppController;
+import com.centralauth.apps.AppService;
+import com.centralauth.audit.AuditLog;
+import com.centralauth.secrets.SecretController;
+import com.centralauth.secrets.SecretService;
 import com.centralauth.monitoring.AuthEvents;
+import com.centralauth.settings.AppSettings;
+import com.centralauth.settings.SettingsController;
+import com.centralauth.settings.SettingsService;
+import com.centralauth.settings.StoredSettings;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.centralauth.user.LinkedIdentity;
 import com.centralauth.user.User;
 import com.centralauth.user.UserService;
 import com.jayway.jsonpath.JsonPath;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -36,6 +47,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -59,7 +71,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * The single sign-on flow as an app sees it, with the real security setup (only the database is mocked):
  * app → /oauth2/authorize → central login → code → /oauth2/token → access token → /api/users/me.
  */
-@WebMvcTest(controllers = {LoginController.class, UserController.class, PublicController.class})
+@WebMvcTest(controllers = {LoginController.class, UserController.class, PublicController.class, SettingsController.class,
+        AppController.class, SecretController.class})
 @Import({SecurityConfig.class, JwtConfig.class, TokenClaims.class, LocalUserDetailsService.class, AuthEvents.class,
         CentralLoginFlowTest.Setup.class})
 class CentralLoginFlowTest {
@@ -111,6 +124,20 @@ class CentralLoginFlowTest {
     @Autowired MeterRegistry meters;
     @MockitoBean UserService userService;
     @MockitoBean FederatedUserService federatedUserService;
+    @MockitoBean SettingsService settingsService;
+    @MockitoBean AuditLog auditLog;
+    @MockitoBean AppService appService;
+    @MockitoBean SecretService secretService;
+
+    static final AppSettings SETTINGS = new AppSettings("invite", List.of(), List.of(), List.of("ROLE_USER", "ROLE_ADMIN"),
+            List.of("http://127.0.0.1:5173"), "http://127.0.0.1:5173", "Deepak", "", "", "abc123");
+
+    @BeforeEach
+    void settings() {
+        when(settingsService.get()).thenReturn(SETTINGS);
+        when(settingsService.current()).thenReturn(new StoredSettings(SETTINGS, null, "environment"));
+        when(appService.allowedOrigins()).thenReturn(Set.of("http://127.0.0.1:5174"));   // e.g. NutriScan
+    }
 
     private User account(String id, String... roles) {
         User u = new User();
@@ -291,5 +318,146 @@ class CentralLoginFlowTest {
     private double count(String name, String... tags) {
         var counter = meters.find(name).tags(tags).counter();
         return counter == null ? 0 : counter.count();
+    }
+
+    // ------------------------------------------------------------------ admin settings
+
+    @Test
+    void loginPageShowsTheSiteSettings() throws Exception {
+        mvc.perform(get("/login"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(containsString("run by <span>Deepak</span>")))
+                .andExpect(content().string(containsString("name=\"google-site-verification\" content=\"abc123\"")));
+    }
+
+    @Test
+    void adminReadsAndChangesSettings() throws Exception {
+        String token = accessTokenFor(account("u-admin", "ROLE_USER", "ROLE_ADMIN"));
+        when(settingsService.update(any(), any())).thenAnswer(call -> new StoredSettings(call.getArgument(0), null, "u-admin"));
+
+        mvc.perform(get("/api/admin/settings").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.values.signUpMode").value("invite"));
+
+        mvc.perform(put("/api/admin/settings").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"signUpMode\":\"open\",\"roles\":[\"ROLE_USER\",\"ROLE_ADMIN\"],\"portalUrl\":\"https://portal.example.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.values.signUpMode").value("open"))
+                .andExpect(jsonPath("$.updatedBy").value("u-admin"));
+        verify(settingsService).update(any(), org.mockito.ArgumentMatchers.eq("u-admin"));   // the admin comes from the token
+    }
+
+    @Test
+    void normalUserCannotSeeOrChangeSettings() throws Exception {
+        String token = accessTokenFor(account("u-user", "ROLE_USER"));
+
+        mvc.perform(get("/api/admin/settings").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mvc.perform(put("/api/admin/settings").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"signUpMode\":\"open\"}"))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/audit").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void corsFollowsTheSettings() throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/users/me")
+                        .header("Origin", "http://127.0.0.1:5173")
+                        .header("Access-Control-Request-Method", "GET")
+                        .header("Access-Control-Request-Headers", "authorization"))
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://127.0.0.1:5173"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/users/me")
+                        .header("Origin", "https://evil.example.com")
+                        .header("Access-Control-Request-Method", "GET")
+                        .header("Access-Control-Request-Headers", "authorization"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void tokenEndpointAnswersAllowedOrigins() throws Exception {
+        // Browsers send the token request as a form post: no preflight, the POST itself carries Origin
+        mvc.perform(post("/oauth2/token").header("Origin", "http://127.0.0.1:5174")
+                        .param("grant_type", "authorization_code").param("code", "wrong").param("client_id", APP)
+                        .param("redirect_uri", CALLBACK).param("code_verifier", VERIFIER))
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://127.0.0.1:5174"));
+    }
+
+    @Test
+    void corsAlsoAllowsTheRegisteredApps() throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/users/me")
+                        .header("Origin", "http://127.0.0.1:5174")
+                        .header("Access-Control-Request-Method", "GET")
+                        .header("Access-Control-Request-Headers", "authorization"))
+                .andExpect(header().string("Access-Control-Allow-Origin", "http://127.0.0.1:5174"));
+    }
+
+    // ------------------------------------------------------------------ admin apps
+
+    @Test
+    void adminAddsAnApp() throws Exception {
+        String token = accessTokenFor(account("u-admin", "ROLE_USER", "ROLE_ADMIN"));
+        when(appService.create(any(), any())).thenAnswer(call -> {
+            App app = new App();
+            app.setClientId("orders-web");
+            app.setName("Orders");
+            return app;
+        });
+
+        mvc.perform(post("/api/admin/apps").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"clientId\":\"orders-web\",\"name\":\"Orders\",\"redirectUris\":[\"https://orders.example.com/callback\"]}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.clientId").value("orders-web"));
+        verify(appService).create(any(), org.mockito.ArgumentMatchers.eq("u-admin"));
+    }
+
+    @Test
+    void normalUserCannotSeeOrChangeApps() throws Exception {
+        String token = accessTokenFor(account("u-user", "ROLE_USER"));
+
+        mvc.perform(get("/api/admin/apps").header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mvc.perform(post("/api/admin/apps").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"clientId\":\"evil\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    // ------------------------------------------------------------------ admin secrets
+
+    @Test
+    void adminSeesSecretStatusButNeverValues() throws Exception {
+        String token = accessTokenFor(account("u-admin", "ROLE_USER", "ROLE_ADMIN"));
+        when(secretService.statuses()).thenReturn(List.of(new SecretService.SecretStatus(
+                "google-client-secret", "Google client secret", true, "database", "…x9f2", null, "u-admin")));
+
+        mvc.perform(get("/api/admin/secrets").header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].hint").value("…x9f2"))
+                .andExpect(jsonPath("$[0].value").doesNotExist());
+    }
+
+    @Test
+    void adminSetsASecretWithTheirPassword() throws Exception {
+        String token = accessTokenFor(account("u-admin", "ROLE_USER", "ROLE_ADMIN"));
+
+        mvc.perform(put("/api/admin/secrets/google-client-secret").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"value\":\"GOCSPX-new-secret\",\"currentPassword\":\"my-password\"}"))
+                .andExpect(status().isOk());
+        verify(secretService).set(com.centralauth.secrets.SecretName.GOOGLE_CLIENT_SECRET, "GOCSPX-new-secret", "u-admin", "my-password");
+    }
+
+    @Test
+    void unknownSecretIs404AndNormalUsersGet403() throws Exception {
+        String admin = accessTokenFor(account("u-admin", "ROLE_USER", "ROLE_ADMIN"));
+        mvc.perform(put("/api/admin/secrets/database-password").header("Authorization", "Bearer " + admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"value\":\"x\",\"currentPassword\":\"p\"}"))
+                .andExpect(status().isNotFound());
+
+        String user = accessTokenFor(account("u-user", "ROLE_USER"));
+        mvc.perform(get("/api/admin/secrets").header("Authorization", "Bearer " + user))
+                .andExpect(status().isForbidden());
     }
 }

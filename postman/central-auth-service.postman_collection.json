@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Central Auth Service (SSO)",
-    "description": "APIs of the central login (single sign-on) server.\n\n## Get a token (once per 30 minutes)\n1. Click the collection → **Authorization** tab → **Get New Access Token**.\n2. Your browser opens the central login (http://localhost:8081/login). Sign in with email + password or Google.\n3. Back in Postman, click **Use Token**. Every request in this collection now sends `Authorization: Bearer <token>`.\n\nThis uses the registered client `postman` (Authorization Code + PKCE, callback https://oauth.pstmn.io/v1/callback).\nIf you are already signed in at the central login in that browser, step 2 needs no password (single sign-on).\n\n## Results\nNo token / expired / changed token → **401**. Token without the needed role → **403**.\nEvery request has tests (see *Test Results*). The **Checks** folder shows the error cases.\nAfter a backend restart, get a new token (the signing key changes at startup).",
+    "description": "APIs of the central login (single sign-on) server.\n\n## Get a token (once per 30 minutes)\n1. Click the collection → **Authorization** tab → **Get New Access Token**.\n2. Your browser opens the central login (http://localhost:8081/login). Sign in with email + password or Google.\n3. Back in Postman, click **Use Token**. Every request in this collection now sends `Authorization: Bearer <token>`.\n\nTo use the deployed service, set the collection variable `baseUrl` to https://central-auth-service-silk.vercel.app (no trailing /).\n\nThis uses the registered client `postman` (Authorization Code + PKCE, callback https://oauth.pstmn.io/v1/callback).\nIf you are already signed in at the central login in that browser, step 2 needs no password (single sign-on).\n\n## Results\nNo token / expired / changed token → **401**. Token without the needed role → **403**.\nEvery request has tests (see *Test Results*). The **Checks** folder shows the error cases.\nWith SETTINGS_ENCRYPTION_KEY set, tokens survive a restart (the signing key is stored encrypted). Without it, get a new token after every restart.\n\n## Admin settings\nThe **Admin settings** folder reads and changes the settings stored in MongoDB (sign-up mode, admin emails, roles, CORS origins, portal URL, sign-in page footer) and shows the audit log. Needs a token with ROLE_ADMIN.\n\n## Admin apps\nThe **Admin apps** folder lists, adds, changes and removes the apps that sign in through the central login (stored in MongoDB). Needs ROLE_ADMIN.\n\n## Admin secrets\nThe **Admin secrets** folder sets encrypted, write-only secrets (monitoring password, Google client secret). Needs ROLE_ADMIN and your password.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -84,7 +84,8 @@
     },
     {
       "key": "currentPassword",
-      "value": ""
+      "value": "",
+      "description": "Your own password: for Set or change my password, and to confirm secret changes"
     },
     {
       "key": "newPassword",
@@ -93,6 +94,26 @@
     {
       "key": "monitoringPassword",
       "value": ""
+    },
+    {
+      "key": "settingsJson",
+      "value": "",
+      "description": "Filled by Admin settings → Get settings"
+    },
+    {
+      "key": "siteOwner",
+      "value": "Deepak Panigrahi",
+      "description": "Used by Admin settings → Change settings"
+    },
+    {
+      "key": "appClientId",
+      "value": "postman-test-app",
+      "description": "Used by the Admin apps folder"
+    },
+    {
+      "key": "newMonitoringPassword",
+      "value": "change-me-to-something-long-2026",
+      "description": "Used by Admin secrets → Set monitoring password (16+ characters)"
     }
   ],
   "item": [
@@ -500,6 +521,483 @@
       ]
     },
     {
+      "name": "Admin settings (admin token)",
+      "description": "Settings an admin changes without a redeploy (stored in MongoDB, collection `settings`). **Admin only**: 403 for normal users.\n\nRun in order: **Get settings** → **Change settings** → **Audit log** → **Login page shows the new footer**.\n\nA change applies at once on the server that saved it, and within 30 seconds on the others.\nOn first start the values were copied from the environment variables; after that, those variables are ignored.",
+      "item": [
+        {
+          "name": "Get settings",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/settings",
+            "description": "The current settings, and who changed them last (`updatedBy` = admin user id, or `environment` for the first copy).\n\nSaves the values in the collection variable `settingsJson`, used by **Change settings**."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403]', () => pm.expect([200, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('has the settings values', () => pm.expect(body.values).to.have.property('signUpMode'));",
+                  "  pm.collectionVariables.set('settingsJson', JSON.stringify(body.values));",
+                  "}",
+                  "if (pm.response.code === 403) console.log('403: your token has no ROLE_ADMIN.');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Change settings",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/settings",
+            "description": "Saves the settings. The body is built from **Get settings** with `siteOwner` replaced by the collection variable `siteOwner` (see the Pre-request script). Edit the script to change other fields.\n\nFields: `signUpMode` (invite | domains | open), `allowedDomains`, `adminEmails`, `roles` (must include ROLE_USER and ROLE_ADMIN), `corsAllowedOrigins` (like https://app.example.com: no path, no trailing /), `portalUrl` (no trailing /), `siteOwner`, `siteSourceUrl`, `siteContactEmail`, `googleSiteVerification`.\n\n400 invalid values (the message lists every problem), 409 someone else saved meanwhile (run Get settings again).",
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// Start from the current settings and change only siteOwner",
+                  "const current = pm.collectionVariables.get('settingsJson');",
+                  "if (!current) throw new Error('Run \"Get settings\" first: it saves the current values in settingsJson.');",
+                  "const settings = JSON.parse(current);",
+                  "settings.siteOwner = pm.collectionVariables.get('siteOwner');",
+                  "pm.request.body.raw = JSON.stringify(settings, null, 2);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 400, 403, 409]', () => pm.expect([200, 400, 403, 409]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) {",
+                  "  const body = pm.response.json();",
+                  "  pm.test('the new value is saved', () => pm.expect(body.values.siteOwner).to.eql(pm.collectionVariables.get('siteOwner')));",
+                  "  pm.test('records which admin changed it', () => pm.expect(body.updatedBy).to.be.a('string').and.not.eql('environment'));",
+                  "}",
+                  "if (pm.response.code === 400 || pm.response.code === 409) console.log('Refused:', pm.response.json().message);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Audit log",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/audit",
+            "description": "The latest 100 admin changes, newest first: `at`, `actor` (admin user id), `action` (e.g. settings.update), `details` (which fields changed, never secret values). Entries are deleted after 365 days."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403]', () => pm.expect([200, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) {",
+                  "  const entries = pm.response.json();",
+                  "  pm.test('is a list', () => pm.expect(entries).to.be.an('array'));",
+                  "  if (entries.length) pm.test('newest entry has who, what and when', () => pm.expect(entries[0]).to.include.keys('at', 'actor', 'action', 'details'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Login page shows the new footer",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/login",
+            "description": "The sign-in page reads the settings too: after **Change settings** its footer shows `siteOwner`. No token needed.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('footer shows siteOwner', () => pm.expect(pm.response.text()).to.include(pm.collectionVariables.get('siteOwner')));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Admin apps (admin token)",
+      "description": "Apps (OAuth clients) that sign in through the central login, stored in MongoDB (collection `oauth_clients`). **Admin only**.\n\nOn first start the apps in application.yml were copied in; after that, add and change apps here (or in the portal).\nA new or changed app works at once for sign-in; CORS for its origin within 30 seconds on other servers.\n\nRun in order: **List apps** → **Add app** → **Change app** → **Remove app**. They use the collection variable `appClientId` (default postman-test-app).\n\nRules: redirect URIs must be https://, or http://127.0.0.1 for local development (not localhost); no * or #. Scopes: openid (required), profile, email. Token lifetime 5–1440 minutes. The Account portal (account-portal) can't be removed or disabled.",
+      "item": [
+        {
+          "name": "List apps",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/apps",
+            "description": "All apps, sorted by client id."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403]', () => pm.expect([200, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) pm.test('includes the Account portal', () => pm.expect(pm.response.json().map(a => a.clientId)).to.include('account-portal'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get app (nutriscan-web)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/apps/nutriscan-web",
+            "description": "One app by client id. 404 unknown."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 404, 403]', () => pm.expect([200, 404, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) pm.test('has redirect URIs', () => pm.expect(pm.response.json().redirectUris).to.be.an('array').that.is.not.empty);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Add app",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/apps",
+            "description": "Adds a browser app (no secret, PKCE). 201 created, 400 invalid (message lists every problem), 409 client id already used.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clientId\": \"{{appClientId}}\",\n  \"name\": \"Postman test app\",\n  \"redirectUris\": [\n    \"http://127.0.0.1:5199/callback\"\n  ],\n  \"postLogoutRedirectUris\": [\n    \"http://127.0.0.1:5199/\"\n  ],\n  \"scopes\": [\n    \"openid\",\n    \"profile\",\n    \"email\"\n  ],\n  \"accessTokenMinutes\": 30,\n  \"enabled\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [201, 400, 409, 403]', () => pm.expect([201, 400, 409, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 201) {",
+                  "  const app = pm.response.json();",
+                  "  pm.test('is enabled', () => pm.expect(app.enabled).to.be.true);",
+                  "  pm.test('records which admin added it', () => pm.expect(app.updatedBy).to.be.a('string'));",
+                  "}",
+                  "if (pm.response.code === 409) console.log('Already exists: run Remove app first, or change appClientId.');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Change app (disable)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/apps/{{appClientId}}",
+            "description": "Changes everything except the client id. Here: disables it (sign-in for this app is refused, its settings are kept). 404 unknown, 409 changed meanwhile.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clientId\": \"{{appClientId}}\",\n  \"name\": \"Postman test app\",\n  \"redirectUris\": [\n    \"http://127.0.0.1:5199/callback\"\n  ],\n  \"postLogoutRedirectUris\": [\n    \"http://127.0.0.1:5199/\"\n  ],\n  \"scopes\": [\n    \"openid\",\n    \"profile\",\n    \"email\"\n  ],\n  \"accessTokenMinutes\": 30,\n  \"enabled\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 400, 404, 403]', () => pm.expect([200, 400, 404, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) pm.test('is disabled', () => pm.expect(pm.response.json().enabled).to.be.false);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-in for a disabled app is refused",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/oauth2/authorize?response_type=code&client_id={{appClientId}}&redirect_uri=http://127.0.0.1:5199/callback&scope=openid&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256",
+            "description": "After **Change app (disable)**: the central login treats the app as unknown (400 invalid client, not a redirect).",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('refused (400)', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove app",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/apps/{{appClientId}}",
+            "description": "Removes the app: sign-in stops at once; tokens already issued expire normally. 204 done, 404 unknown."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [204, 404, 403]', () => pm.expect([204, 404, 403]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Admin secrets (admin token + your password)",
+      "description": "Secrets stored **encrypted** in MongoDB (collection `secrets`), with the server's SETTINGS_ENCRYPTION_KEY. **Write-only**: you see whether a secret is set, where from, a hint (…x9f2) and who changed it, never the value.\n\nEvery change needs your own password in `currentPassword` (collection variable `currentPassword`). Admins who signed up with Google set a password first (Users → Set or change my password).\n\nWhile a secret isn't stored, the environment variable is used (GOOGLE_CLIENT_SECRET, MONITORING_PASSWORD). A change applies within 30 seconds on every server, without a restart.\n\nRun in order: **Secret status** → **Set monitoring password** → **Prometheus with the new password** → **Remove the stored monitoring password**.",
+      "item": [
+        {
+          "name": "Secret status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/secrets",
+            "description": "Every secret: `set`, `source` (database | environment | not set), `hint`, `updatedAt`, `updatedBy`. Never the value."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403]', () => pm.expect([200, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) {",
+                  "  const secrets = pm.response.json();",
+                  "  pm.test('lists the known secrets', () => pm.expect(secrets.map(s => s.name)).to.include.members(['google-client-secret', 'monitoring-password']));",
+                  "  pm.test('never contains values', () => secrets.forEach(s => pm.expect(s).to.not.have.property('value')));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set monitoring password",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/secrets/monitoring-password",
+            "description": "Stores a new password for the Prometheus user `monitoring` (at least 16 characters), encrypted. Uses the collection variables `newMonitoringPassword` and `currentPassword`.\n\n400 too short, 403 wrong password (audited), 409 SETTINGS_ENCRYPTION_KEY not set on the server.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": \"{{newMonitoringPassword}}\",\n  \"currentPassword\": \"{{currentPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 400, 403, 409]', () => pm.expect([200, 400, 403, 409]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) {",
+                  "  const s = pm.response.json();",
+                  "  pm.test('stored in the database', () => pm.expect(s.source).to.eql('database'));",
+                  "  pm.test('value is not returned', () => pm.expect(JSON.stringify(s)).to.not.include(pm.collectionVariables.get('newMonitoringPassword')));",
+                  "}",
+                  "if (pm.response.code !== 200) console.log('Refused:', pm.response.json().message);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Prometheus with the new password",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{managementUrl}}/actuator/prometheus",
+            "description": "HTTP Basic monitoring / {{newMonitoringPassword}}: works right after **Set monitoring password**, no restart.",
+            "auth": {
+              "type": "basic",
+              "basic": [
+                {
+                  "key": "username",
+                  "value": "monitoring",
+                  "type": "string"
+                },
+                {
+                  "key": "password",
+                  "value": "{{newMonitoringPassword}}",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('has the sign-in metrics', () => pm.expect(pm.response.text()).to.include('auth_'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove the stored monitoring password",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/secrets/monitoring-password/clear",
+            "description": "Deletes the stored value: MONITORING_PASSWORD from the environment is used again (or nobody can read the metrics if it isn't set). Needs your password.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"{{currentPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 403]', () => pm.expect([200, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 200) pm.test('no longer from the database', () => pm.expect(pm.response.json().source).to.not.eql('database'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set Google client secret (careful)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/secrets/google-client-secret",
+            "description": "Replaces the Google client secret (Google Cloud Console → Credentials). **A wrong value breaks \"Continue with Google\"** until it's fixed or cleared (POST …/google-client-secret/clear). Paste the real value into the body before sending.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": \"GOCSPX-paste-the-real-secret-here\",\n  \"currentPassword\": \"{{currentPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [200, 400, 403, 409]', () => pm.expect([200, 400, 403, 409]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "Checks (expected errors)",
       "description": "Each request here SHOULD fail; the tests check that it fails the right way.",
       "item": [
@@ -630,6 +1128,289 @@
                 "exec": [
                   "pm.test('status 400', () => pm.response.to.have.status(400));",
                   "pm.test('no redirect to the unknown address', () => pm.expect(pm.response.headers.get('Location') || '').to.not.include('evil.example'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Invalid settings → 400",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/settings",
+            "description": "With an admin token: deliberately wrong values. Nothing is saved; the message lists every problem.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"signUpMode\": \"everyone\",\n  \"adminEmails\": [\n    \"not-an-email\"\n  ],\n  \"roles\": [\n    \"ROLE_USER\"\n  ],\n  \"corsAllowedOrigins\": [\n    \"https://app.example.com/\"\n  ],\n  \"portalUrl\": \"portal\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [400, 403]', () => pm.expect([400, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 400) {",
+                  "  const message = pm.response.json().message;",
+                  "  pm.test('explains the sign-up mode', () => pm.expect(message).to.include('Sign-up mode must be invite, domains or open'));",
+                  "  pm.test('explains the trailing slash', () => pm.expect(message).to.include('Not an origin: https://app.example.com/'));",
+                  "  pm.test('explains the roles', () => pm.expect(message).to.include('Roles must include ROLE_USER and ROLE_ADMIN'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Normal user on settings → 403",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/settings",
+            "description": "With a ROLE_USER token this returns 403; with an admin token 200."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [403, 200]', () => pm.expect([403, 200]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Settings without token → 401",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/settings",
+            "description": "No Authorization header.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "CORS: allowed origin",
+          "request": {
+            "method": "OPTIONS",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "http://127.0.0.1:5173"
+              },
+              {
+                "key": "Access-Control-Request-Method",
+                "value": "GET"
+              },
+              {
+                "key": "Access-Control-Request-Headers",
+                "value": "authorization"
+              }
+            ],
+            "url": "{{baseUrl}}/api/users/me",
+            "description": "The browser's preflight check for an origin in `corsAllowedOrigins` (default http://127.0.0.1:5173, the Account portal). Change the Origin header to test another app.\n\nThis is the browser's preflight check before an API call with a token. (The token request itself is a plain form post, so browsers send no preflight for it.)",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('origin is allowed', () => pm.expect(pm.response.headers.get('Access-Control-Allow-Origin')).to.eql(pm.request.headers.get('Origin')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "CORS: unknown origin → 403",
+          "request": {
+            "method": "OPTIONS",
+            "header": [
+              {
+                "key": "Origin",
+                "value": "https://evil.example.com"
+              },
+              {
+                "key": "Access-Control-Request-Method",
+                "value": "GET"
+              },
+              {
+                "key": "Access-Control-Request-Headers",
+                "value": "authorization"
+              }
+            ],
+            "url": "{{baseUrl}}/api/users/me",
+            "description": "A site that is not in `corsAllowedOrigins` may not call the API from a browser.\n\nThis is the browser's preflight check before an API call with a token. (The token request itself is a plain form post, so browsers send no preflight for it.)",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));",
+                  "pm.test('no allow-origin header', () => pm.expect(pm.response.headers.has('Access-Control-Allow-Origin')).to.be.false);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "App with localhost redirect → 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/apps",
+            "description": "With an admin token: http://localhost is refused (use http://127.0.0.1), and so is a wildcard.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"clientId\": \"bad-app\",\n  \"name\": \"Bad\",\n  \"redirectUris\": [\n    \"http://localhost:3000/callback\",\n    \"https://*.example.com/cb\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [400, 403]', () => pm.expect([400, 403]).to.include(pm.response.code));",
+                  "if (pm.response.code === 400) {",
+                  "  const message = pm.response.json().message;",
+                  "  pm.test('explains localhost', () => pm.expect(message).to.include('http:// only for 127.0.0.1'));",
+                  "  pm.test('explains the wildcard', () => pm.expect(message).to.include('must be a full address'));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Remove the Account portal → 400",
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": "{{baseUrl}}/api/admin/apps/account-portal",
+            "description": "With an admin token: refused, or no admin could sign in to the portal any more."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [400, 403]', () => pm.expect([400, 403]).to.include(pm.response.code));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Secret with wrong password → 403",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/secrets/monitoring-password",
+            "description": "With an admin token but a wrong password: refused, nothing stored, and the attempt is in the audit log.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": \"this-is-long-enough-1234\",\n  \"currentPassword\": \"definitely-not-my-password\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 403', () => pm.response.to.have.status(403));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Unknown secret → 404",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/api/admin/secrets/database-password",
+            "description": "Only google-client-secret and monitoring-password can be set.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"value\": \"x\",\n  \"currentPassword\": \"{{currentPassword}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is one of [404, 403]', () => pm.expect([404, 403]).to.include(pm.response.code));"
                 ]
               }
             }

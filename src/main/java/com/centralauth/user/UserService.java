@@ -1,9 +1,10 @@
 package com.centralauth.user;
 
 import com.centralauth.monitoring.AuthEvents;
+import com.centralauth.settings.AppSettings;
+import com.centralauth.settings.SettingsService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -27,12 +28,12 @@ import java.util.stream.Collectors;
  *    If nobody had verified that email before, the old sign-in methods and password are removed.
  *  - An email + password sign-up with an existing email → refused (except an unused invitation).
  *
- * Who may sign up (app.signup.mode):
+ * Who may sign up (settings: signUpMode, changed by admins in the portal, see SettingsService):
  *  - invite:  only emails an admin invited (and the bootstrap admin emails)
- *  - domains: only emails ending in app.signup.allowed-domains (or invited)
+ *  - domains: only emails ending in one of the allowed domains (or invited)
  *  - open:    anyone
  *
- * First admin: an email in app.admin-emails gets ROLE_ADMIN when it signs in with a VERIFIED email
+ * First admin: an email in the adminEmails setting gets ROLE_ADMIN when it signs in with a VERIFIED email
  * (Google), and only while there is no admin yet. After that, admins manage roles in the portal.
  */
 @Service
@@ -46,26 +47,17 @@ public class UserService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
-    private final Set<String> adminEmails;
-    private final String signUpMode;
-    private final Set<String> allowedDomains;
-    private final Set<String> availableRoles;
+    private final SettingsService settings;   // read on every use, so admin changes apply at once
     private final AuthEvents events;          // metrics + audit log
 
     public UserService(UserRepository userRepository,
                        PasswordEncoder passwordEncoder,
-                       @Value("${app.admin-emails:}") List<String> adminEmails,
-                       @Value("${app.signup.mode:invite}") String signUpMode,
-                       @Value("${app.signup.allowed-domains:}") List<String> allowedDomains,
-                       @Value("${app.roles:ROLE_USER,ROLE_ADMIN}") List<String> availableRoles,
+                       SettingsService settings,
                        AuthEvents events) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
-        this.adminEmails = lowerCase(adminEmails);
-        this.signUpMode = signUpMode.trim().toLowerCase(Locale.ROOT);
-        this.allowedDomains = lowerCase(allowedDomains);
+        this.settings = settings;
         this.events = events;
-        this.availableRoles = new LinkedHashSet<>(availableRoles.stream().map(String::trim).filter(r -> !r.isEmpty()).toList());
     }
 
     // ------------------------------------------------------------------ sign-in and sign-up
@@ -226,6 +218,7 @@ public class UserService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
         Set<String> roles = new HashSet<>(requested == null ? Set.of() : requested);
         roles.add(ROLE_USER);
+        Set<String> availableRoles = getAvailableRoles();
 
         if (!availableRoles.containsAll(roles)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unknown role. Available roles: " + availableRoles);
@@ -247,7 +240,21 @@ public class UserService {
     }
 
     public Set<String> getAvailableRoles() {
-        return availableRoles;
+        return new LinkedHashSet<>(settings.get().roles());
+    }
+
+    /** True when this user has a password (Google-only users don't). */
+    public boolean hasPassword(String userId) {
+        return userRepository.findById(userId).map(u -> u.getPasswordHash() != null).orElse(false);
+    }
+
+    /** Re-authentication for sensitive actions (changing secrets): is this the user's current password? */
+    public boolean passwordMatches(String userId, String password) {
+        if (password == null || password.isEmpty()) return false;
+        return userRepository.findById(userId)
+                .map(User::getPasswordHash)
+                .map(hash -> passwordEncoder.matches(password, hash))
+                .orElse(false);
     }
 
     public Optional<User> findById(String id) {
@@ -266,10 +273,12 @@ public class UserService {
 
     // ------------------------------------------------------------------ helpers
 
-    /** 403 when this email may not create a new account (see app.signup.mode). */
+    /** 403 when this email may not create a new account (see the signUpMode setting). */
     private void checkSignUpAllowed(String method, String email) {
-        if (email != null && adminEmails.contains(email)) return;            // the bootstrap admin can always sign up
-        String refused = switch (signUpMode) {
+        AppSettings current = settings.get();
+        List<String> allowedDomains = current.allowedDomains();
+        if (email != null && current.adminEmails().contains(email)) return;  // the bootstrap admin can always sign up
+        String refused = switch (current.signUpMode()) {
             case "open" -> null;
             case "domains" -> allowedDomains.contains(email == null ? "" : email.substring(email.indexOf('@') + 1))
                     ? null
@@ -289,12 +298,12 @@ public class UserService {
         if (user.getRoles() == null || user.getRoles().isEmpty()) user.setRoles(new HashSet<>(Set.of(ROLE_USER)));
 
         boolean bootstrapAdmin = login.emailVerified() && user.getEmail() != null
-                && adminEmails.contains(user.getEmail()) && userRepository.countWithRole(ROLE_ADMIN) == 0;
+                && settings.get().adminEmails().contains(user.getEmail()) && userRepository.countWithRole(ROLE_ADMIN) == 0;
         if (bootstrapAdmin) {
             Set<String> roles = new HashSet<>(user.getRoles());
             roles.add(ROLE_ADMIN);
             user.setRoles(roles);
-            log.warn("First admin: {} got ROLE_ADMIN (app.admin-emails)", user.getEmail());
+            log.warn("First admin: {} got ROLE_ADMIN (adminEmails setting)", user.getEmail());
         }
         user.setLastLoginAt(Instant.now());
         return userRepository.save(user);
@@ -304,10 +313,6 @@ public class UserService {
         return email == null || email.isBlank() ? null : email.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static Set<String> lowerCase(List<String> values) {
-        return values == null ? Set.of() : values.stream().map(v -> v.trim().toLowerCase(Locale.ROOT))
-                .filter(v -> !v.isEmpty()).collect(Collectors.toSet());
-    }
 
     private static String labels(User user) {
         return user.getProviders().stream().map(UserService::label).collect(Collectors.joining(" or "));

@@ -4,6 +4,8 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.centralauth.monitoring.AuthEvents;
+import com.centralauth.settings.AppSettings;
+import com.centralauth.settings.SettingsService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
@@ -50,8 +52,16 @@ class UserServiceTest {
                 .findFirst());
         when(repository.countWithRole(anyString())).thenAnswer(call ->
                 db.stream().filter(u -> u.getRoles().contains((String) call.getArgument(0))).count());
-        return new UserService(repository, new BCryptPasswordEncoder(4), List.of(ADMIN_EMAIL), signUpMode,
-                List.of(allowedDomains), List.of("ROLE_USER", "ROLE_ADMIN"), events);
+        return new UserService(repository, new BCryptPasswordEncoder(4),
+                settings(signUpMode, List.of(ADMIN_EMAIL), List.of(allowedDomains)), events);
+    }
+
+    /** Settings as an admin would have saved them in the portal. */
+    private static SettingsService settings(String signUpMode, List<String> adminEmails, List<String> allowedDomains) {
+        SettingsService settings = mock(SettingsService.class);
+        when(settings.get()).thenReturn(new AppSettings(signUpMode, allowedDomains, adminEmails,
+                List.of("ROLE_USER", "ROLE_ADMIN"), List.of(), "http://127.0.0.1:5173", "", "", "", ""));
+        return settings;
     }
 
     private static ProviderLogin google(String sub, String email, boolean verified) {
@@ -131,8 +141,9 @@ class UserServiceTest {
         UserService users = service("open");
         users.loginWithProvider(google("g-boss", ADMIN_EMAIL, true));                  // first admin
 
-        User other = new UserService(mockedRepository(), new BCryptPasswordEncoder(4), List.of("other@gmail.com"), "open",
-                List.of(), List.of("ROLE_USER", "ROLE_ADMIN"), events).loginWithProvider(google("g-2", "other@gmail.com", true));
+        User other = new UserService(mockedRepository(), new BCryptPasswordEncoder(4),
+                settings("open", List.of("other@gmail.com"), List.of()), events)
+                .loginWithProvider(google("g-2", "other@gmail.com", true));
 
         assertThat(other.getRoles()).containsExactly("ROLE_USER");     // an admin already exists
     }

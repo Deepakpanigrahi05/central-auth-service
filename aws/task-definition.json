@@ -1,0 +1,39 @@
+{
+  "family": "central-auth-service",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "512",
+  "memory": "1024",
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "executionRoleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/central-auth-ecs-execution",
+  "containerDefinitions": [
+    {
+      "name": "central-auth-service",
+      "image": "set-by-github-actions",
+      "essential": true,
+      "portMappings": [{ "containerPort": 8081, "protocol": "tcp" }],
+      "environment": [
+        { "name": "SPRING_PROFILES_ACTIVE", "value": "prod" },
+        { "name": "AUTH_ISSUER", "value": "https://${AUTH_DOMAIN}" },
+        { "name": "PORTAL_URL", "value": "${PORTAL_URL}" },
+        { "name": "CORS_ALLOWED_ORIGINS", "value": "${PORTAL_URL}" },
+        { "name": "SIGNUP_MODE", "value": "invite" }
+      ],
+      "secrets": [
+        { "name": "GOOGLE_CLIENT_ID", "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/central-auth/GOOGLE_CLIENT_ID" },
+        { "name": "GOOGLE_CLIENT_SECRET", "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/central-auth/GOOGLE_CLIENT_SECRET" },
+        { "name": "MONGODB_URI", "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/central-auth/MONGODB_URI" },
+        { "name": "ADMIN_EMAILS", "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/central-auth/ADMIN_EMAILS" },
+        { "name": "MONITORING_PASSWORD", "valueFrom": "arn:aws:ssm:${AWS_REGION}:${AWS_ACCOUNT_ID}:parameter/central-auth/MONITORING_PASSWORD" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/central-auth-service",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "app"
+        }
+      }
+    }
+  ]
+}

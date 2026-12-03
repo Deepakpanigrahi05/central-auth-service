@@ -7,11 +7,13 @@
   --ok:light-dark(#17804d,#4cc98a);--ok-bg:light-dark(#e7f6ee,#12301f)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px 16px;background:var(--bg);color:var(--ink);
+body{margin:0;min-height:100vh;display:grid;place-items:center;align-content:center;gap:16px;padding:24px 16px;background:var(--bg);color:var(--ink);
   font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:32px 28px;
   box-shadow:0 20px 50px -25px rgba(8,30,60,.45)}
-.brand{font-weight:700;color:var(--primary);margin-bottom:18px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--primary);margin-bottom:20px}
+.brand svg{width:34px;height:34px;flex:none}
+.brand span{display:grid;line-height:1.25}.brand small{font-weight:500;font-size:13px;color:var(--muted)}
 h1{margin:0;font-size:28px;line-height:1.15}
 .muted{color:var(--muted);margin:6px 0 20px}.small{font-size:14px;text-align:center;margin:20px 0 0}
 a{color:var(--primary)}
@@ -32,3 +34,6 @@ input:focus,.btn:focus-visible,.theme:focus-visible{outline:3px solid var(--prim
 .theme{position:fixed;top:14px;right:14px;display:flex;align-items:center;gap:6px;min-height:38px;padding:4px 12px;border-radius:10px;
   border:1px solid var(--line);background:var(--card);color:var(--ink);font-family:inherit;font-size:14px;cursor:pointer}
 .theme svg{width:16px;height:16px}
+/* Footer under the card: who runs the service, and what "Continue with Google" does */
+.site-footer{max-width:420px;text-align:center;font-size:13px;color:var(--muted)}
+.site-footer p{margin:0 0 6px}

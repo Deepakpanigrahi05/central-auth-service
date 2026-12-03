@@ -6,12 +6,13 @@
   <title>Sign in · Central Auth</title>
   <script th:src="@{/js/theme.js}"></script>
   <link rel="stylesheet" th:href="@{/css/auth.css}">
+  <th:block th:replace="~{fragments/site :: meta}"></th:block>
 </head>
 <body>
 <button class="theme" id="theme" type="button" aria-label="Colour theme"></button>
 
 <main class="card">
-  <div class="brand">Central Auth</div>
+  <div th:replace="~{fragments/site :: brand}"></div>
   <h1>Sign in</h1>
   <p class="muted">One account for all your apps</p>
 
@@ -36,5 +37,6 @@
 
   <p class="small">No account yet? <a th:href="@{/register}">Create one</a></p>
 </main>
+<footer th:replace="~{fragments/site :: footer}"></footer>
 </body>
 </html>

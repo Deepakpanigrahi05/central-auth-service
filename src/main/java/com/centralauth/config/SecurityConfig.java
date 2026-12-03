@@ -1,9 +1,12 @@
 package com.centralauth.config;
 
+import com.centralauth.apps.AppService;
 import com.centralauth.auth.FederatedUserService;
 import com.centralauth.monitoring.AuthEvents;
+import com.centralauth.secrets.MonitoringAuthenticationProvider;
+import com.centralauth.secrets.SecretService;
+import com.centralauth.settings.SettingsService;
 import com.centralauth.user.UserService;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.boot.actuate.health.HealthEndpoint;
 import org.springframework.boot.actuate.info.InfoEndpoint;
@@ -14,16 +17,11 @@ import org.springframework.core.annotation.Order;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.ProviderManager;
-import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.AuthenticationException;
-import org.springframework.security.core.userdetails.User;
-import org.springframework.security.crypto.factory.PasswordEncoderFactories;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.client.web.DefaultOAuth2AuthorizationRequestResolver;
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers;
@@ -40,9 +38,10 @@ import org.springframework.security.web.authentication.SimpleUrlAuthenticationFa
 import org.springframework.security.web.util.matcher.MediaTypeRequestMatcher;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
-import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Four security setups, checked in order:
@@ -59,14 +58,13 @@ public class SecurityConfig {
     /**
      * Monitoring endpoints. Stateless, no login page.
      *  - /actuator/health, /actuator/info: everyone (details of health only for admins)
-     *  - /actuator/prometheus: the "monitoring" user with HTTP Basic (MONITORING_PASSWORD), for Prometheus
+     *  - /actuator/prometheus: the "monitoring" user with HTTP Basic (monitoring-password secret), for Prometheus
      *  - everything else (/metrics, /loggers, …): an access token with ROLE_ADMIN
      * HTTP Basic here checks ONLY the monitoring user, never the app's users.
      */
     @Bean
     @Order(0)
-    public SecurityFilterChain actuator(HttpSecurity http, JwtDecoder jwtDecoder,
-                                        @Value("${app.monitoring.password:}") String monitoringPassword) throws Exception {
+    public SecurityFilterChain actuator(HttpSecurity http, JwtDecoder jwtDecoder, SecretService secrets) throws Exception {
         JwtAuthenticationProvider tokens = new JwtAuthenticationProvider(jwtDecoder);
         tokens.setJwtAuthenticationConverter(rolesFromToken());
 
@@ -77,7 +75,7 @@ public class SecurityConfig {
                 .requestMatchers(EndpointRequest.to(PrometheusScrapeEndpoint.class)).hasRole("MONITORING")
                 .anyRequest().hasRole("ADMIN"))
             .httpBasic(Customizer.withDefaults())
-            .authenticationManager(new ProviderManager(monitoringUser(monitoringPassword)))
+            .authenticationManager(new ProviderManager(new MonitoringAuthenticationProvider(secrets)))
             .oauth2ResourceServer(rs -> rs.jwt(jwt -> jwt.authenticationManager(new ProviderManager(tokens))))
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .csrf(csrf -> csrf.disable());
@@ -109,6 +107,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/public/**").permitAll()
                 .requestMatchers("/api/users/me", "/api/users/me/password").authenticated() // any signed-in user: own profile, own password
                 .requestMatchers("/api/users", "/api/users/**").hasRole("ADMIN")    // list / view / remove users
+                .requestMatchers("/api/admin/**").hasRole("ADMIN")                 // settings, audit log
                 .anyRequest().authenticated())
             .oauth2ResourceServer(rs -> rs.jwt(jwt -> jwt.jwtAuthenticationConverter(rolesFromToken())))
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -168,17 +167,6 @@ public class SecurityConfig {
         return "other";
     }
 
-    /** The only user of HTTP Basic: "monitoring" (Prometheus). No password set → nobody can read /actuator/prometheus. */
-    private static DaoAuthenticationProvider monitoringUser(String password) {
-        PasswordEncoder encoder = PasswordEncoderFactories.createDelegatingPasswordEncoder();
-        InMemoryUserDetailsManager users = new InMemoryUserDetailsManager();
-        if (!password.isBlank()) {
-            users.createUser(User.withUsername("monitoring").password(encoder.encode(password)).roles("MONITORING").build());
-        }
-        DaoAuthenticationProvider provider = new DaoAuthenticationProvider(users);
-        provider.setPasswordEncoder(encoder);
-        return provider;
-    }
 
     /** The token's "roles" claim (e.g. ["ROLE_USER", "ROLE_ADMIN"]) becomes Spring authorities. */
     private JwtAuthenticationConverter rolesFromToken() {
@@ -198,15 +186,21 @@ public class SecurityConfig {
         return resolver;
     }
 
-    /** Browser apps (other origins) may call the token endpoint, /userinfo and /api/**. */
+    /**
+     * Browser apps (other origins) may call the token endpoint, /userinfo and /api/**.
+     * Allowed: the origins of the registered apps (from their redirect URIs) plus the extra origins in the settings.
+     * Both are read on each request (from memory, refreshed every 30 s), so admin changes apply without a restart.
+     */
     @Bean
-    public CorsConfigurationSource corsConfigurationSource(@Value("${app.cors.allowed-origins}") String[] allowedOrigins) {
-        CorsConfiguration config = new CorsConfiguration();
-        config.setAllowedOrigins(List.of(allowedOrigins));
-        config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
-        config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
-        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
-        source.registerCorsConfiguration("/**", config);
-        return source;
+    public CorsConfigurationSource corsConfigurationSource(SettingsService settings, AppService apps) {
+        return request -> {
+            Set<String> origins = new LinkedHashSet<>(apps.allowedOrigins());
+            origins.addAll(settings.get().corsAllowedOrigins());
+            CorsConfiguration config = new CorsConfiguration();
+            config.setAllowedOrigins(List.copyOf(origins));
+            config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+            config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+            return config;
+        };
     }
 }

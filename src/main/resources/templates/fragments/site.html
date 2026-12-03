@@ -1,0 +1,33 @@
+<!--
+  Pieces shared by the login, register and home pages.
+  Values come from the admin settings (model attribute "site", see SiteModelAdvice).
+-->
+<html xmlns:th="http://www.thymeleaf.org">
+
+<!-- In <head>: a description, and Google's ownership check for Search Console (only when the code is set) -->
+<th:block th:fragment="meta" th:with="verification=${site.googleSiteVerification()}">
+  <meta name="description" content="Central Auth: the sign-in service for NutriScan and the Account portal.">
+  <meta name="google-site-verification" th:if="${verification != ''}" th:content="${verification}">
+</th:block>
+
+<!-- At the top of the card: logo and name, and which apps this signs you in to -->
+<div class="brand" th:fragment="brand">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="currentColor" opacity=".18"/><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <span>Central Auth<small>Sign-in for NutriScan and the Account portal</small></span>
+</div>
+
+<!-- Under the card: who runs this, and what "Continue with Google" does -->
+<footer class="site-footer" th:fragment="footer"
+        th:with="owner=${site.siteOwner()}, source=${site.siteSourceUrl()}, contact=${site.siteContactEmail()}">
+  <p>
+    Central Auth is a personal sign-in service<th:block th:if="${owner != ''}"> run by <span th:text="${owner}">Deepak</span></th:block>,
+    shared by its own apps. "Continue with Google" opens Google's own page: this site never sees your Google password.
+  </p>
+  <p th:if="${source != '' or contact != ''}">
+    <a th:if="${source != ''}" th:href="${source}" rel="noopener">Source code</a>
+    <th:block th:if="${source != '' and contact != ''}"> · </th:block>
+    <a th:if="${contact != ''}" th:href="${'mailto:' + contact}">Contact</a>
+  </p>
+</footer>
+
+</html>

@@ -1,11 +1,13 @@
 package com.centralauth.config;
 
+import com.centralauth.secrets.SigningKeyStore;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,23 +20,23 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.NoSuchAlgorithmException;
-import java.security.interfaces.RSAPrivateKey;
-import java.security.interfaces.RSAPublicKey;
-import java.util.UUID;
 
 /**
  * The RSA key pair that signs all tokens.
  *  - The authorization server signs with the private key (via the JWKSource bean).
  *  - Everyone checks with the public key, published at /oauth2/jwks.
- * The key is created at startup: after a restart, tokens issued before it no longer validate.
+ * The key comes from MongoDB, encrypted (SigningKeyStore), so it survives restarts and is shared by
+ * every server. Without SigningKeyStore (some tests) a new key is made for this run.
  */
 @Configuration
 public class JwtConfig {
 
-    private final RSAKey rsaKey = generateRsaKey();
+    private final RSAKey rsaKey;
+
+    public JwtConfig(ObjectProvider<SigningKeyStore> store) {
+        SigningKeyStore keys = store.getIfAvailable();
+        this.rsaKey = keys != null ? keys.loadOrCreate() : SigningKeyStore.generate();
+    }
 
     @Bean
     public JWKSource<SecurityContext> jwkSource() {
@@ -57,17 +59,4 @@ public class JwtConfig {
         }
     }
 
-    private static RSAKey generateRsaKey() {
-        try {
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
-            generator.initialize(2048);
-            KeyPair keyPair = generator.generateKeyPair();
-            return new RSAKey.Builder((RSAPublicKey) keyPair.getPublic())
-                    .privateKey((RSAPrivateKey) keyPair.getPrivate())
-                    .keyID(UUID.randomUUID().toString())
-                    .build();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("RSA is not available", e);
-        }
-    }
 }

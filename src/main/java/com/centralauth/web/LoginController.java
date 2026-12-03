@@ -1,12 +1,13 @@
 package com.centralauth.web;
 
+import com.centralauth.settings.SettingsService;
+
 import com.centralauth.auth.LocalUserDetailsService;
 import com.centralauth.user.User;
 import com.centralauth.user.UserService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -50,16 +51,16 @@ public class LoginController {
     private final UserService userService;
     private final LocalUserDetailsService localUsers;
     private final ClientRegistrationRepository providers;
-    private final String portalUrl;
+    private final SettingsService settings;
     private final RequestCache requestCache = new HttpSessionRequestCache();
     private final SecurityContextRepository securityContextRepository = new HttpSessionSecurityContextRepository();
 
     public LoginController(UserService userService, LocalUserDetailsService localUsers,
-                           ClientRegistrationRepository providers, @Value("${app.portal-url}") String portalUrl) {
+                           ClientRegistrationRepository providers, SettingsService settings) {
         this.userService = userService;
         this.localUsers = localUsers;
         this.providers = providers;
-        this.portalUrl = portalUrl;
+        this.settings = settings;
     }
 
     @GetMapping("/login")
@@ -112,7 +113,7 @@ public class LoginController {
     public String home(Authentication login, Model model) {
         User user = userService.findById(login.getName()).orElse(null);
         model.addAttribute("user", user);
-        model.addAttribute("portalUrl", portalUrl);
+        model.addAttribute("portalUrl", settings.get().portalUrl());
         return "home";
     }
 

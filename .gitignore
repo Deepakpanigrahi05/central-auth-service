@@ -12,5 +12,8 @@ target/
 
 # Local secrets
 .env
+atlas-credentials.env
 application-local.yml
 
+# Any other secrets file ending in .env
+*.env

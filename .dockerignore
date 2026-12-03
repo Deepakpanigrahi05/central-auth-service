@@ -1,0 +1,10 @@
+# Not needed in the image (and .env must never be in it: secrets come from AWS)
+.env
+.git
+.github
+.idea
+target
+docs
+postman
+aws
+*.md
