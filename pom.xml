@@ -60,6 +60,12 @@
             <artifactId>spring-boot-starter-data-mongodb</artifactId>
         </dependency>
 
+        <!-- The central login's session in MongoDB, shared by every server (see SessionConfig) -->
+        <dependency>
+            <groupId>org.springframework.session</groupId>
+            <artifactId>spring-session-data-mongodb</artifactId>
+        </dependency>
+
         <!-- API documentation: Swagger UI at /swagger-ui.html, OpenAPI JSON at /v3/api-docs -->
         <dependency>
             <groupId>org.springdoc</groupId>

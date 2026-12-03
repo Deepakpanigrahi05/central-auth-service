@@ -10,6 +10,8 @@ import com.centralauth.apps.AppController;
 import com.centralauth.apps.AppService;
 import com.centralauth.audit.AuditLog;
 import com.centralauth.secrets.SecretController;
+import com.centralauth.signin.MongoOAuth2AuthorizationService;
+import com.centralauth.signin.StoredAuthorizationsInMemory;
 import com.centralauth.secrets.SecretService;
 import com.centralauth.monitoring.AuthEvents;
 import com.centralauth.settings.AppSettings;
@@ -37,6 +39,7 @@ import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationService;
 import org.springframework.security.oauth2.server.authorization.client.InMemoryRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClientRepository;
@@ -85,6 +88,12 @@ class CentralLoginFlowTest {
 
     @TestConfiguration
     static class Setup {
+        /** Sign-ins stored in MongoDB's document format (a map here): the whole flow runs through it. */
+        @Bean
+        OAuth2AuthorizationService signIns(RegisteredClientRepository apps) {
+            return new MongoOAuth2AuthorizationService(StoredAuthorizationsInMemory.create(), apps);
+        }
+
         @Bean
         RegisteredClientRepository apps() {
             return new InMemoryRegisteredClientRepository(RegisteredClient.withId(UUID.randomUUID().toString())

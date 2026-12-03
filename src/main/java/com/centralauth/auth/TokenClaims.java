@@ -16,7 +16,7 @@ import org.springframework.security.oauth2.server.authorization.token.JwtEncodin
 import org.springframework.security.oauth2.server.authorization.token.OAuth2TokenCustomizer;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
+import java.util.ArrayList;
 
 /**
  * Adds our user data to the tokens the authorization server issues.
@@ -56,7 +56,7 @@ public class TokenClaims implements OAuth2TokenCustomizer<JwtEncodingContext> {
         JwtClaimsSet.Builder claims = context.getClaims();
         if (OAuth2TokenType.ACCESS_TOKEN.equals(context.getTokenType())) {
             claims.claim("typ", "access")
-                  .claim("roles", List.copyOf(user.getRoles()))
+                  .claim("roles", new ArrayList<>(user.getRoles()))   // a plain list: it is also stored (JSON) with the sign-in in MongoDB
                   .claim("login_method", loginMethod);
             if (user.getEmail() != null) claims.claim("email", user.getEmail());
             if (user.getName() != null) claims.claim("name", user.getName());

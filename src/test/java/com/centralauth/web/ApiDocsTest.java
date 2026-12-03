@@ -4,6 +4,7 @@ import com.centralauth.apps.App;
 import com.centralauth.apps.AppRepository;
 import com.centralauth.audit.AuditLogRepository;
 import com.centralauth.secrets.SecretRepository;
+import com.centralauth.signin.StoredAuthorizationRepository;
 import com.centralauth.settings.SettingsRepository;
 import com.centralauth.user.UserDataMigration;
 import com.centralauth.user.UserRepository;
@@ -27,7 +28,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.autoconfigure.exclude=org.springframework.boot.autoconfigure.mongo.MongoAutoConfiguration,"
                 + "org.springframework.boot.autoconfigure.data.mongo.MongoDataAutoConfiguration,"
                 + "org.springframework.boot.autoconfigure.data.mongo.MongoRepositoriesAutoConfiguration",
-        "management.health.mongo.enabled=false"})
+        "management.health.mongo.enabled=false",
+        "app.sessions.store=memory"})
 @AutoConfigureMockMvc
 class ApiDocsTest {
 
@@ -36,6 +38,7 @@ class ApiDocsTest {
     @MockitoBean SettingsRepository settingsRepository;   // MongoDB is replaced: no stored settings → environment values
     @MockitoBean AuditLogRepository auditLogRepository;
     @MockitoBean AppRepository appRepository;
+    @MockitoBean StoredAuthorizationRepository storedAuthorizationRepository;
     @MockitoBean SecretRepository secretRepository;   // no secrets stored → environment values, new signing key
     @MockitoBean UserDataMigration migration;
 

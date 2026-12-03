@@ -140,6 +140,10 @@ app:
   monitoring:
     password: ${MONITORING_PASSWORD:}
 
+  # Where the central login's session lives: mongodb (shared by every server) or memory (one server, tests)
+  sessions:
+    store: ${SESSION_STORE:mongodb}
+
   # Key that encrypts the secrets stored in MongoDB (and the token signing key). 32 random bytes, Base64.
   # Keep it ONLY in environment variables (Vercel) and a password manager: never in MongoDB or Git.
   # Losing it means setting every stored secret again (and everyone signs in again).
